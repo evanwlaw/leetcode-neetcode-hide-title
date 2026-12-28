@@ -41,6 +41,12 @@ export const DEFAULT_SETTINGS: Settings = {
   sites: { neetcode: true, leetcode: true },
 };
 
+/** A short message for the page a submission came from. */
+export interface Notice {
+  text: string;
+  problem: boolean;
+}
+
 export interface ErrorEntry {
   at: number;
   code: string;

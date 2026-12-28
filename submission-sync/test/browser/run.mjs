@@ -107,6 +107,8 @@ try {
   await tab.evaluate(() => viaXhr("runCodeFunctionHttp", { problemId: "two-integer-sum", rawCode: "just a run", lang: "python" }));
   await tab.evaluate(() => viaXhr("executeCodeFunctionHttp", { problemId: "two-integer-sum", rawCode: "wrong", lang: "python" }));
   await tab.evaluate(() => viaXhr("executeCodeFunctionHttp", { problemId: "two-integer-sum", rawCode: "first\n", lang: "python" }));
+  await tab.waitForSelector("submission-sync-notice", { state: "attached" });
+  if (process.env.SHOTS) await tab.screenshot({ path: `${process.env.SHOTS}/notice.png` });
 
   // In-page navigation, then a second tab, using fetch instead.
   await tab.evaluate(() => history.pushState({}, "", "/problems/duplicate-integer/question"));

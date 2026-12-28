@@ -7,6 +7,8 @@ import {
   checkNeetCodeEvent,
   type HistoryReply,
 } from "../core/messages.ts";
+import type { Notice } from "../core/types.ts";
+import { showNotice } from "./notice.ts";
 
 const RETRY_DELAYS = [0, 500, 2_000, 5_000];
 const waiting = new Map<string, (reply: unknown) => void>();
@@ -40,7 +42,13 @@ window.addEventListener("message", (message) => {
 });
 
 chrome.runtime.onMessage.addListener((message: unknown, sender, respond: (reply: HistoryReply) => void) => {
-  if (sender.id !== chrome.runtime.id || (message as { type?: unknown } | null)?.type !== "history-request") return;
+  if (sender.id !== chrome.runtime.id) return;
+  const type = (message as { type?: unknown } | null)?.type;
+  if (type === "notice") {
+    showNotice((message as { notice: Notice }).notice);
+    return;
+  }
+  if (type !== "history-request") return;
   const request = checkHistoryRequest((message as { request?: unknown }).request);
   if (!request) return;
   const id = crypto.randomUUID();

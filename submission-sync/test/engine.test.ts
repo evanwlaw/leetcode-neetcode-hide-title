@@ -154,6 +154,24 @@ test("the queue survives a restart, and a lost reply is not written twice", asyn
   assert.equal(s.wakeups, false);
 });
 
+test("the page is told what happened, without naming the problem", async () => {
+  const s = new Setup();
+  const tell = async (code: string) => {
+    const id = await s.engine.onNeetCodeEvent(accepted(code));
+    return s.engine.notice(id!);
+  };
+  assert.match((await tell("a")).text, /Finish setup/);
+  await s.connect(true);
+  assert.match((await tell("b")).text, /Dry run: would save submission-1\.py/);
+  await s.connect(false);
+  assert.match((await tell("c")).text, /Saved to GitHub as submission-2\.py/);
+  assert.match((await tell("c")).text, /already in your repo/);
+  s.github.intercept = () => ({ status: 401 });
+  const failed = await tell("d");
+  assert.ok(failed.problem && /rejected the token/.test(failed.text) && !/two-integer-sum/.test(failed.text));
+  assert.equal(await s.engine.onNeetCodeEvent(rejected), undefined);
+});
+
 test("a bad token stops requests until Retry or a new token", async () => {
   const s = await new Setup().connect(false);
   s.github.intercept = () => ({ status: 401 });

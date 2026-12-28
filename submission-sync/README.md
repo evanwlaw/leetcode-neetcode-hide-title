@@ -50,6 +50,9 @@ When the list looks right:
 
 To drop the list instead, choose **Clear waiting** in the popup.
 
+After each accepted submission, a short message in the corner of the page says
+what happened to it. It names the file but not the problem.
+
 **Sync past submissions** reads your history through an open, signed-in NeetCode
 tab, one problem at a time. Keep that tab open. You can cancel and resume, even
 after a browser restart. It covers problems NeetCode lists as

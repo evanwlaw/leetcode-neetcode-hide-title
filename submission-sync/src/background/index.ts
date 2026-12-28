@@ -46,6 +46,12 @@ async function askPage(request: HistoryRequest): Promise<HistoryReply | undefine
   return answer;
 }
 
+async function notify(tab: number, id: string): Promise<void> {
+  const notice = await engine.notice(id);
+  // The tab may have been closed meanwhile.
+  await chrome.tabs.sendMessage(tab, { type: "notice", notice }, { frameId: 0 }).catch(() => {});
+}
+
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM) void engine.resume();
 });
@@ -100,7 +106,10 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
   if (data.type === "neetcode-event") {
     const event = fromNeetCode(sender) ? checkNeetCodeEvent(data.event) : undefined;
     if (!event) return;
-    work = engine.onNeetCodeEvent(event);
+    const tab = sender.tab!.id;
+    work = engine.onNeetCodeEvent(event).then((id) => {
+      if (id && tab !== undefined) void notify(tab, id);
+    });
   } else {
     // Web pages and content scripts cannot reach settings or commands.
     if (!fromExtensionPage(sender)) return;

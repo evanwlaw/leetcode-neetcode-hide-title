@@ -8,6 +8,7 @@ import {
   EMPTY_HISTORY,
   type ErrorEntry,
   type HistoryState,
+  type Notice,
   type QueueItem,
   type Settings,
 } from "../core/types.ts";
@@ -125,6 +126,8 @@ export class Engine {
   #sync: Promise<void> | undefined;
   #syncAgain = false;
   #walk: Promise<void> | undefined;
+  /** Live submissions whose page is waiting to hear what happened. */
+  readonly #notices = new Map<string, Notice | undefined>();
 
   constructor(options: EngineOptions) {
     this.#options = options;
@@ -178,8 +181,10 @@ export class Engine {
     await this.sync();
   }
 
-  async onNeetCodeEvent(event: NeetCodeEvent): Promise<void> {
+  /** Records the event. Returns the ID of a submission that `notice` can report on. */
+  async onNeetCodeEvent(event: NeetCodeEvent): Promise<string | undefined> {
     const { problemId } = event;
+    let id: string | undefined;
     await this.#update((state) => {
       if (event.kind === "problem") {
         return {
@@ -198,9 +203,31 @@ export class Engine {
         ...(index === undefined ? {} : { index }),
         ...(event.submittedAt ? { submittedAt: event.submittedAt } : {}),
       });
+      id = item.id;
       return { counts, queue: enqueue(state.queue, [item]) };
     });
+    if (id) this.#notices.set(id, undefined);
     void this.sync();
+    return id;
+  }
+
+  /**
+   * Waits for the submission's sync to finish and says what happened. Names the
+   * file but not the problem, which some people hide while practising.
+   */
+  async notice(id: string): Promise<Notice> {
+    await this.sync();
+    const known = this.#notices.get(id);
+    this.#notices.delete(id);
+    if (known) return known;
+    const { token, settings, block } = await this.#read();
+    if (!token || !settings.repo) return { text: "Accepted solution picked up. Finish setup in Options to save it.", problem: true };
+    if (block && block.until > this.#now()) return { text: `Accepted solution picked up, not saved yet. ${block.message}`, problem: true };
+    return { text: "Accepted solution picked up. It is waiting to be saved.", problem: false };
+  }
+
+  #tell(id: string, text: string, problem = false): void {
+    if (this.#notices.has(id)) this.#notices.set(id, { text, problem });
   }
 
   #item(origin: QueueItem["origin"], fields: Pick<QueueItem, "problemId" | "language" | "code" | "index" | "submittedAt" | "tag">): QueueItem {
@@ -339,7 +366,14 @@ export class Engine {
           ? { at: this.#now(), commits: plan.commits.map((c) => ({ message: c.message, paths: c.files.map((f) => f.path) })) }
           : null,
     }));
-    if (settings.dryRun) return;
+    for (const { itemId } of plan.duplicates) this.#tell(itemId, "Accepted. This code is already in your repo.");
+    for (const { itemId } of plan.held) this.#tell(itemId, "Accepted solution picked up, but it needs your attention. Open the extension.", true);
+    if (settings.dryRun) {
+      for (const file of plan.commits.flatMap((c) => c.files)) {
+        this.#tell(file.itemId, `Accepted. Dry run: would save ${fileName(file.path)}.`);
+      }
+      return;
+    }
 
     let tip: { commit: string; tree: string } = head;
     for (const commit of plan.commits) {
@@ -356,6 +390,7 @@ export class Engine {
       }
       tip = await client.commit(tip, commit);
       const written = new Set(commit.files.map((f) => f.itemId));
+      for (const file of commit.files) this.#tell(file.itemId, `Accepted. Saved to GitHub as ${fileName(file.path)}.`);
       await this.#update((s) => ({
         queue: s.queue.filter((i) => !written.has(i.id)),
         lastSync: { at: this.#now(), message: commit.message.split("\n")[0]!, files: commit.files.length },
@@ -521,6 +556,10 @@ function enqueue(queue: QueueItem[], items: QueueItem[]): QueueItem[] {
   const key = (i: QueueItem) => `${i.site}\n${i.problemId}\n${i.code}`;
   const seen = new Set(queue.map(key));
   return [...queue, ...items.filter((i) => !seen.has(key(i)) && seen.add(key(i)))];
+}
+
+function fileName(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
 }
 
 function withoutMessage(history: HistoryState): HistoryState {
