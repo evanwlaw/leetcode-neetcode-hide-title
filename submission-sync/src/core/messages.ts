@@ -1,7 +1,7 @@
 // Everything that crosses from a web page into the extension is checked here.
 // The page is untrusted: any script on it could imitate these messages.
 import type { NeetCodeEvent, PastProblem } from "../adapters/neetcode.ts";
-import type { LeetCodeEvent } from "../adapters/leetcode.ts";
+import type { LeetCodeEvent, PastCode, ProblemPage, SubmissionPage } from "../adapters/leetcode.ts";
 import { PROBLEM_ID } from "./ids.ts";
 
 export const CHANNEL = "submission-sync/v1";
@@ -55,12 +55,23 @@ export function checkLeetCodeEvent(value: unknown): LeetCodeEvent | undefined {
   return { kind: "accepted", problemId: value.problemId, language: value.language.toLowerCase(), code: checked };
 }
 
-export type HistoryRequest = { op: "completed" } | { op: "problem"; problemId: string };
+export type HistoryRequest =
+  | { op: "completed" }
+  | { op: "problem"; problemId: string }
+  | { op: "lc-problems"; skip: number }
+  | { op: "lc-submissions"; slug: string; offset: number }
+  | { op: "lc-code"; slug: string; id: string };
+
+const isSubmissionId = (v: unknown): v is string => typeof v === "string" && /^\d{1,20}$/.test(v);
 
 export function checkHistoryRequest(value: unknown): HistoryRequest | undefined {
   if (!isObject(value)) return undefined;
   if (value.op === "completed") return { op: "completed" };
   if (value.op === "problem" && isId(value.problemId)) return { op: "problem", problemId: value.problemId };
+  if (value.op === "lc-problems" && isIndex(value.skip)) return { op: "lc-problems", skip: value.skip };
+  if (!isId(value.slug)) return undefined;
+  if (value.op === "lc-submissions" && isIndex(value.offset)) return { op: "lc-submissions", slug: value.slug, offset: value.offset };
+  if (value.op === "lc-code" && isSubmissionId(value.id)) return { op: "lc-code", slug: value.slug, id: value.id };
   return undefined;
 }
 
@@ -68,6 +79,9 @@ export type HistoryFailure = "signed_out" | "rate_limited" | "failed";
 export type HistoryReply =
   | { ok: true; op: "completed"; slugs: string[] }
   | { ok: true; op: "problem"; problem: PastProblem }
+  | { ok: true; op: "lc-problems"; page: ProblemPage }
+  | { ok: true; op: "lc-submissions"; page: SubmissionPage }
+  | { ok: true; op: "lc-code"; past: PastCode }
   | { ok: false; reason: HistoryFailure; retryAfter?: number };
 
 /** Checks a page's reply against the request that asked for it. */
@@ -84,6 +98,38 @@ export function checkHistoryReply(request: HistoryRequest, value: unknown): Hist
     const ids = value.slugs;
     if (!Array.isArray(ids) || ids.length > 10_000 || !ids.every(isId)) return failed;
     return { ok: true, op: "completed", slugs: [...new Set(ids)] };
+  }
+  if (request.op === "lc-problems" || request.op === "lc-submissions") {
+    const page = value.page;
+    if (!isObject(page)) return failed;
+    // The next page must be further on, so a bad answer cannot cause a loop.
+    const from = request.op === "lc-problems" ? request.skip : request.offset;
+    const { next } = page;
+    if (next !== null && !(isIndex(next) && next > from)) return failed;
+    if (request.op === "lc-problems") {
+      const { slugs } = page;
+      if (!Array.isArray(slugs) || slugs.length > 500 || !slugs.every(isId)) return failed;
+      return { ok: true, op: "lc-problems", page: { slugs, next } };
+    }
+    const { ids } = page;
+    if (!Array.isArray(ids) || ids.length > 500 || !ids.every(isSubmissionId)) return failed;
+    return { ok: true, op: "lc-submissions", page: { ids, next } };
+  }
+  if (request.op === "lc-code") {
+    const past = value.past;
+    if (!isObject(past) || past.slug !== request.slug || !isLanguage(past.language)) return failed;
+    const checked = code(past.code);
+    if (!checked) return failed;
+    return {
+      ok: true,
+      op: "lc-code",
+      past: {
+        slug: request.slug,
+        language: past.language.toLowerCase(),
+        code: checked,
+        ...(isDate(past.submittedAt) ? { submittedAt: past.submittedAt } : {}),
+      },
+    };
   }
   const problem = value.problem;
   if (!isObject(problem) || problem.problemId !== request.problemId || !Array.isArray(problem.submissions)) return failed;

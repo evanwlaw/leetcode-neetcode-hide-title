@@ -30,17 +30,23 @@
     <section>
       <label class="row"><span>NeetCode</span><input id="neetcode" type="checkbox" role="switch" /></label>
       <div class="buttons">
-        <button id="history-start"></button>
-        <button id="history-cancel" hidden>Cancel</button>
-        <button id="history-reset" class="plain" hidden>Start over</button>
+        <button id="neetcode-start"></button>
+        <button id="neetcode-cancel" hidden>Cancel</button>
+        <button id="neetcode-reset" class="plain" hidden>Start over</button>
       </div>
-      <progress id="history-progress" aria-label="Past submissions" hidden></progress>
-      <p id="history-text" class="quiet" aria-live="polite"></p>
+      <progress id="neetcode-progress" aria-label="Past NeetCode submissions" hidden></progress>
+      <p id="neetcode-text" class="quiet" aria-live="polite"></p>
     </section>
 
     <section>
       <label class="row"><span>LeetCode</span><input id="leetcode" type="checkbox" role="switch" /></label>
-      <p class="quiet">New submissions only. Past submissions are not available yet.</p>
+      <div class="buttons">
+        <button id="leetcode-start"></button>
+        <button id="leetcode-cancel" hidden>Cancel</button>
+        <button id="leetcode-reset" class="plain" hidden>Start over</button>
+      </div>
+      <progress id="leetcode-progress" aria-label="Past LeetCode submissions" hidden></progress>
+      <p id="leetcode-text" class="quiet" aria-live="polite"></p>
     </section>
 
     <section id="preview-section" hidden>

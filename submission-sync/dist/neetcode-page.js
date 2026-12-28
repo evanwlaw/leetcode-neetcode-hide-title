@@ -84,14 +84,55 @@
   var CHANNEL = "submission-sync/v1";
   var isObject2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
   var isId = (v) => typeof v === "string" && v.length <= 150 && PROBLEM_ID.test(v);
+  var isIndex = (v) => Number.isInteger(v) && v >= 0 && v <= 1e5;
+  var isSubmissionId = (v) => typeof v === "string" && /^\d{1,20}$/.test(v);
   function checkHistoryRequest(value) {
     if (!isObject2(value)) return void 0;
     if (value.op === "completed") return { op: "completed" };
     if (value.op === "problem" && isId(value.problemId)) return { op: "problem", problemId: value.problemId };
+    if (value.op === "lc-problems" && isIndex(value.skip)) return { op: "lc-problems", skip: value.skip };
+    if (!isId(value.slug)) return void 0;
+    if (value.op === "lc-submissions" && isIndex(value.offset)) return { op: "lc-submissions", slug: value.slug, offset: value.offset };
+    if (value.op === "lc-code" && isSubmissionId(value.id)) return { op: "lc-code", slug: value.slug, id: value.id };
     return void 0;
   }
 
+  // src/page/history.ts
+  var originalFetch = window.fetch;
+  async function ask(path, body, headers = {}) {
+    const response = await originalFetch.call(window, path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(25e3)
+    });
+    if (response.status === 401 || response.status === 403) return { ok: false, reason: "signed_out" };
+    if (response.status === 429) {
+      const retryAfter = Number(response.headers.get("retry-after"));
+      return { ok: false, reason: "rate_limited", ...retryAfter > 0 ? { retryAfter } : {} };
+    }
+    if (!response.ok) return { ok: false, reason: "failed" };
+    return { json: await response.json() };
+  }
+  function answerHistory(answer) {
+    window.addEventListener("message", (message) => {
+      if (message.source !== window || message.origin !== location.origin) return;
+      const { channel, type, id, request } = message.data ?? {};
+      if (channel !== CHANNEL || type !== "history-request" || typeof id !== "string") return;
+      const checked = checkHistoryRequest(request);
+      if (!checked) return;
+      void answer(checked).catch(() => ({ ok: false, reason: "failed" })).then((reply) => window.postMessage({ channel: CHANNEL, type: "history-reply", id, reply }, location.origin));
+    });
+  }
+
   // src/page/observe.ts
+  async function textOf(xhr) {
+    const response = xhr.response;
+    if (typeof response === "string") return response;
+    if (response instanceof Blob) return response.text();
+    if (response instanceof ArrayBuffer) return new TextDecoder().decode(response);
+    return JSON.stringify(response);
+  }
   function observe(observer) {
     const report = (name, request, response) => {
       try {
@@ -140,9 +181,8 @@
           "load",
           () => {
             if (this.status < 200 || this.status > 299) return;
-            const { responseType } = this;
-            if (responseType === "" || responseType === "text") report(name, body, this.responseText);
-            else if (responseType === "json") report(name, body, JSON.stringify(this.response));
+            void textOf(this).then((text2) => report(name, body, text2), () => {
+            });
           },
           { once: true }
         );
@@ -152,7 +192,6 @@
   }
 
   // src/page/neetcode.ts
-  var originalFetch = window.fetch;
   var authorization;
   observe({
     match: (url) => endpointOf(url, location.href),
@@ -166,43 +205,20 @@
   });
   async function callSite(endpoint, data) {
     if (!authorization) return { ok: false, reason: "signed_out" };
-    const response = await originalFetch.call(window, `/api/${endpoint}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: authorization },
-      body: JSON.stringify({ data }),
-      signal: AbortSignal.timeout(25e3)
-    });
-    if (response.status === 401 || response.status === 403) {
-      authorization = void 0;
-      return { ok: false, reason: "signed_out" };
-    }
-    if (response.status === 429) {
-      const retryAfter = Number(response.headers.get("retry-after"));
-      return { ok: false, reason: "rate_limited", ...retryAfter > 0 ? { retryAfter } : {} };
-    }
-    if (!response.ok) return { ok: false, reason: "failed" };
-    return { data: (await response.json()).data };
+    const answer = await ask(`/api/${endpoint}`, { data }, { Authorization: authorization });
+    if ("json" in answer) return { data: answer.json?.data };
+    if (!answer.ok && answer.reason === "signed_out") authorization = void 0;
+    return answer;
   }
-  async function answer(request) {
-    try {
-      if (request.op === "completed") {
-        const result2 = await callSite("callableFunctionHttp", { functionId: "getCompletedProblems" });
-        return "ok" in result2 ? result2 : { ok: true, op: "completed", slugs: readCompleted(result2.data) };
-      }
+  answerHistory(async (request) => {
+    if (request.op === "completed") {
+      const result = await callSite("callableFunctionHttp", { functionId: "getCompletedProblems" });
+      return "ok" in result ? result : { ok: true, op: "completed", slugs: readCompleted(result.data) };
+    }
+    if (request.op === "problem") {
       const result = await callSite("getProblemMetadataFunctionHttp", { problemId: request.problemId });
       return "ok" in result ? result : { ok: true, op: "problem", problem: readPastProblem(request.problemId, result.data) };
-    } catch {
-      return { ok: false, reason: "failed" };
     }
-  }
-  window.addEventListener("message", (message) => {
-    if (message.source !== window || message.origin !== location.origin) return;
-    const { channel, type, id, request } = message.data ?? {};
-    if (channel !== CHANNEL || type !== "history-request" || typeof id !== "string") return;
-    const checked = checkHistoryRequest(request);
-    if (!checked) return;
-    void answer(checked).then(
-      (reply) => window.postMessage({ channel: CHANNEL, type: "history-reply", id, reply }, location.origin)
-    );
+    return { ok: false, reason: "failed" };
   });
 })();

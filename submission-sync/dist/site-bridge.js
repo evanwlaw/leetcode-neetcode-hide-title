@@ -47,10 +47,15 @@
     if (!checked) return void 0;
     return { kind: "accepted", problemId: value.problemId, language: value.language.toLowerCase(), code: checked };
   }
+  var isSubmissionId = (v) => typeof v === "string" && /^\d{1,20}$/.test(v);
   function checkHistoryRequest(value) {
     if (!isObject(value)) return void 0;
     if (value.op === "completed") return { op: "completed" };
     if (value.op === "problem" && isId(value.problemId)) return { op: "problem", problemId: value.problemId };
+    if (value.op === "lc-problems" && isIndex(value.skip)) return { op: "lc-problems", skip: value.skip };
+    if (!isId(value.slug)) return void 0;
+    if (value.op === "lc-submissions" && isIndex(value.offset)) return { op: "lc-submissions", slug: value.slug, offset: value.offset };
+    if (value.op === "lc-code" && isSubmissionId(value.id)) return { op: "lc-code", slug: value.slug, id: value.id };
     return void 0;
   }
   function checkHistoryReply(request, value) {
@@ -66,6 +71,37 @@
       const ids = value.slugs;
       if (!Array.isArray(ids) || ids.length > 1e4 || !ids.every(isId)) return failed;
       return { ok: true, op: "completed", slugs: [...new Set(ids)] };
+    }
+    if (request.op === "lc-problems" || request.op === "lc-submissions") {
+      const page = value.page;
+      if (!isObject(page)) return failed;
+      const from = request.op === "lc-problems" ? request.skip : request.offset;
+      const { next } = page;
+      if (next !== null && !(isIndex(next) && next > from)) return failed;
+      if (request.op === "lc-problems") {
+        const { slugs } = page;
+        if (!Array.isArray(slugs) || slugs.length > 500 || !slugs.every(isId)) return failed;
+        return { ok: true, op: "lc-problems", page: { slugs, next } };
+      }
+      const { ids } = page;
+      if (!Array.isArray(ids) || ids.length > 500 || !ids.every(isSubmissionId)) return failed;
+      return { ok: true, op: "lc-submissions", page: { ids, next } };
+    }
+    if (request.op === "lc-code") {
+      const past = value.past;
+      if (!isObject(past) || past.slug !== request.slug || !isLanguage(past.language)) return failed;
+      const checked = code(past.code);
+      if (!checked) return failed;
+      return {
+        ok: true,
+        op: "lc-code",
+        past: {
+          slug: request.slug,
+          language: past.language.toLowerCase(),
+          code: checked,
+          ...isDate(past.submittedAt) ? { submittedAt: past.submittedAt } : {}
+        }
+      };
     }
     const problem = value.problem;
     if (!isObject(problem) || problem.problemId !== request.problemId || !Array.isArray(problem.submissions)) return failed;

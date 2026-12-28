@@ -1558,11 +1558,11 @@
     return NEETCODE_ID_BY_SLUG.get(slug) ?? void 0;
   }
   function place(submission) {
-    const { site, problemId, tag, database } = submission;
+    const { site: site2, problemId, tag, database } = submission;
     if (problemId.length > 150 || !PROBLEM_ID.test(problemId)) {
       return { ok: false, reason: "The problem ID is not a valid folder name." };
     }
-    if (site === "neetcode") {
+    if (site2 === "neetcode") {
       if (tag !== void 0 && Object.hasOwn(TOPIC_BY_TAG, tag)) {
         return { ok: true, topic: TOPIC_BY_TAG[tag], problemId };
       }
@@ -1647,11 +1647,11 @@
     }
     for (const file of live) plan.commits.push({ message: addLine(file), files: [file] });
     const siteOf = new Map(items.map((i) => [i.id, i.site]));
-    for (const site of ["neetcode", "leetcode"]) {
-      const files = bulk.filter((f) => siteOf.get(f.itemId) === site);
+    for (const site2 of ["neetcode", "leetcode"]) {
+      const files = bulk.filter((f) => siteOf.get(f.itemId) === site2);
       for (let i = 0; i < files.length; i += BULK_COMMIT_SIZE) {
         const batch = files.slice(i, i + BULK_COMMIT_SIZE);
-        const message = batch.length === 1 ? addLine(batch[0]) : `Add: ${batch.length} submissions - ${site} bulk sync
+        const message = batch.length === 1 ? addLine(batch[0]) : `Add: ${batch.length} submissions - ${site2} bulk sync
 
 ${batch.map(addLine).join("\n")}`;
         plan.commits.push({ message, files: batch });
@@ -1679,7 +1679,10 @@ ${batch.map(addLine).join("\n")}`;
     found: 0,
     attempts: 0,
     skipped: 0,
-    waitUntil: 0
+    waitUntil: 0,
+    offset: 0,
+    codes: [],
+    collected: false
   };
 
   // src/background/engine.ts
@@ -1694,19 +1697,24 @@ ${batch.map(addLine).join("\n")}`;
     alreadySaved: 0,
     block: null,
     history: EMPTY_HISTORY,
+    leetcodeHistory: EMPTY_HISTORY,
+    leetcodeSaved: [],
     tags: {},
     counts: {}
   };
   var UNTIL_RETRY = Number.MAX_SAFE_INTEGER;
   var MAX_CONFLICTS = 5;
-  var STEP_DELAY = 1500;
+  var STEP_DELAY = { neetcode: 1500, leetcode: 2e3 };
+  var SITES = ["neetcode", "leetcode"];
   var STEP_ATTEMPTS = 4;
   var LONGEST_SLEEP = 2e4;
-  var HISTORY_FAILURES = {
-    no_tab: "Open neetcode.io in a tab, sign in, then press Resume.",
-    signed_out: "NeetCode did not accept the request. Reload your signed-in neetcode.io tab, then press Resume.",
-    rate_limited: "NeetCode asked to slow down. Waiting before the next request.",
-    failed: "NeetCode did not answer as expected. Trying again shortly."
+  var NAME = { neetcode: "NeetCode", leetcode: "LeetCode" };
+  var HISTORY_KEY = { neetcode: "history", leetcode: "leetcodeHistory" };
+  var FAILURES = {
+    no_tab: (site2) => `Open ${site2}.${site2 === "neetcode" ? "io" : "com"} in a tab, sign in, then press Resume.`,
+    signed_out: (site2) => `${NAME[site2]} did not accept the request. Reload your signed-in ${NAME[site2]} tab, then press Resume.`,
+    rate_limited: (site2) => `${NAME[site2]} asked to slow down. Waiting before the next request.`,
+    failed: (site2) => `${NAME[site2]} did not answer as expected. Trying again shortly.`
   };
   var sameTarget = (a, b) => a.owner === b.owner && a.repo === b.repo && a.branch === b.branch;
   function checkSettings(value) {
@@ -1735,7 +1743,7 @@ ${batch.map(addLine).join("\n")}`;
     #lock = Promise.resolve();
     #sync;
     #syncAgain = false;
-    #walk;
+    #walks = /* @__PURE__ */ new Map();
     /** Live submissions whose page is waiting to hear what happened. */
     #notices = /* @__PURE__ */ new Map();
     constructor(options) {
@@ -1761,27 +1769,35 @@ ${batch.map(addLine).join("\n")}`;
       return run;
     }
     async publicState() {
-      const { token, queue, tags: _tags, counts: _counts, history, ...rest } = await this.#read();
+      const state = await this.#read();
+      const { token, queue, settings, tokenExpiresAt, preview, errors, lastSync, alreadySaved, block } = state;
+      const summary = (h) => ({
+        status: h.status,
+        cursor: h.cursor,
+        total: h.problemIds.length,
+        found: h.found,
+        waitUntil: h.waitUntil,
+        ...h.message ? { message: h.message } : {}
+      });
       return {
-        ...rest,
+        settings,
+        tokenExpiresAt,
+        preview,
+        errors,
+        lastSync,
+        alreadySaved,
+        block,
         hasToken: token !== "",
-        connected: token !== "" && rest.settings.owner !== "" && rest.settings.repo !== "",
+        connected: token !== "" && settings.owner !== "" && settings.repo !== "",
         pending: queue.filter((i) => !i.held).length,
         held: queue.filter((i) => i.held).map((i) => ({ problemId: i.problemId, reason: i.held })),
-        history: {
-          status: history.status,
-          cursor: history.cursor,
-          total: history.problemIds.length,
-          found: history.found,
-          waitUntil: history.waitUntil,
-          ...history.message ? { message: history.message } : {}
-        }
+        histories: { neetcode: summary(state.history), leetcode: summary(state.leetcodeHistory) }
       };
     }
     // ---- Commands ----------------------------------------------------------
     /** Continues whatever a stopped worker left behind. */
     async resume() {
-      void this.#startWalk();
+      for (const site2 of SITES) void this.#startWalk(site2);
       await this.sync();
     }
     /** Records the event. Returns the ID of a submission that `notice` can report on. */
@@ -1845,8 +1861,8 @@ ${batch.map(addLine).join("\n")}`;
     #tell(id, text, problem = false) {
       if (this.#notices.has(id)) this.#notices.set(id, { text, problem });
     }
-    #item(site, origin, fields) {
-      return { id: crypto.randomUUID(), site, origin, queuedAt: this.#now(), ...fields };
+    #item(site2, origin, fields) {
+      return { id: crypto.randomUUID(), site: site2, origin, queuedAt: this.#now(), ...fields };
     }
     async saveSettings(value, token) {
       const settings = checkSettings(value);
@@ -1856,7 +1872,7 @@ ${batch.map(addLine).join("\n")}`;
       await this.#update((state) => ({
         settings: { ...settings, sites: state.settings.sites },
         block: null,
-        ...sameTarget(settings, state.settings) ? {} : { preview: null },
+        ...sameTarget(settings, state.settings) ? {} : { preview: null, leetcodeSaved: [] },
         ...newToken ? { token: newToken, tokenExpiresAt: "" } : {}
       }));
       void this.sync();
@@ -1865,10 +1881,10 @@ ${batch.map(addLine).join("\n")}`;
     async removeToken() {
       await this.#update(() => ({ token: "", tokenExpiresAt: "", block: null }));
     }
-    async setSite(site, on) {
-      if (site !== "neetcode" && site !== "leetcode" || typeof on !== "boolean") return;
-      await this.#update(({ settings }) => ({ settings: { ...settings, sites: { ...settings.sites, [site]: on } } }));
-      if (site === "neetcode" && !on) await this.cancelHistory();
+    async setSite(site2, on) {
+      if (site2 !== "neetcode" && site2 !== "leetcode" || typeof on !== "boolean") return;
+      await this.#update(({ settings }) => ({ settings: { ...settings, sites: { ...settings.sites, [site2]: on } } }));
+      if (!on) await this.cancelHistory(site2);
     }
     async retry() {
       await this.#update(() => ({ block: null, errors: [] }));
@@ -1952,6 +1968,7 @@ ${batch.map(addLine).join("\n")}`;
       const held = new Map(plan.held.map((h) => [h.itemId, h.reason]));
       const planned = new Set(items.map((i) => i.id));
       await this.#update((s) => ({
+        ...settings.dryRun ? {} : { leetcodeSaved: remember(s, done) },
         alreadySaved: s.alreadySaved + s.queue.filter((i) => done.has(i.id)).length,
         queue: s.queue.filter((i) => !done.has(i.id)).map((i) => {
           if (!planned.has(i.id)) return i;
@@ -1985,6 +2002,7 @@ ${batch.map(addLine).join("\n")}`;
         const written = new Set(commit.files.map((f) => f.itemId));
         for (const file of commit.files) this.#tell(file.itemId, `Accepted. Saved to GitHub as ${fileName(file.path)}.`);
         await this.#update((s) => ({
+          leetcodeSaved: remember(s, written),
           queue: s.queue.filter((i) => !written.has(i.id)),
           lastSync: { at: this.#now(), message: commit.message.split("\n")[0], files: commit.files.length }
         }));
@@ -2005,42 +2023,53 @@ ${batch.map(addLine).join("\n")}`;
       const state = await this.#read();
       const waiting = state.token !== "" && state.block?.until !== UNTIL_RETRY && !state.settings.dryRun && readyItems(state).some((i) => !i.held);
       const blockedPreview = state.settings.dryRun && state.block !== null && state.block.until !== UNTIL_RETRY;
-      await this.#options.setWakeups(waiting || blockedPreview || state.history.status === "running");
+      await this.#options.setWakeups(waiting || blockedPreview || SITES.some((site2) => state[HISTORY_KEY[site2]].status === "running"));
     }
     // ---- Past submissions ----------------------------------------------------
-    async startHistory() {
-      await this.#update(({ history, settings }) => {
-        if (history.status === "running" || !settings.sites.neetcode) return void 0;
+    async startHistory(site2) {
+      const key = HISTORY_KEY[site2];
+      await this.#update((state) => {
+        const history = state[key];
+        if (history.status === "running" || !state.settings.sites[site2]) return void 0;
         const continuing = history.status === "cancelled" || history.status === "failed";
-        const { message: _message, ...kept } = continuing ? history : EMPTY_HISTORY;
-        return { history: { ...kept, status: "running", attempts: 0, skipped: 0, waitUntil: 0 } };
+        const kept = continuing ? withoutMessage({ ...EMPTY_HISTORY, ...history }) : EMPTY_HISTORY;
+        return { [key]: { ...kept, status: "running", attempts: 0, skipped: 0, waitUntil: 0 } };
       });
-      void this.#startWalk();
+      void this.#startWalk(site2);
     }
-    async cancelHistory() {
+    async cancelHistory(site2) {
+      const key = HISTORY_KEY[site2];
       await this.#update(
-        ({ history }) => history.status === "running" ? { history: { ...withoutMessage(history), status: "cancelled" } } : void 0
+        (state) => state[key].status === "running" ? { [key]: { ...withoutMessage(state[key]), status: "cancelled" } } : void 0
       );
       void this.sync();
     }
     /** Forgets the saved position, so the next start covers everything again. */
-    async resetHistory() {
-      await this.#update(({ history }) => history.status === "running" ? void 0 : { history: EMPTY_HISTORY });
+    async resetHistory(site2) {
+      const key = HISTORY_KEY[site2];
+      await this.#update(
+        (state) => state[key].status === "running" ? void 0 : { [key]: EMPTY_HISTORY, ...site2 === "leetcode" ? { leetcodeSaved: [] } : {} }
+      );
     }
-    #startWalk() {
-      this.#walk ??= this.#walkHistory().finally(() => {
-        this.#walk = void 0;
+    #startWalk(site2) {
+      const current = this.#walks.get(site2);
+      if (current) return current;
+      const walk = this.#walkHistory(site2).finally(() => {
+        this.#walks.delete(site2);
         return this.sync();
       });
-      return this.#walk;
+      this.#walks.set(site2, walk);
+      return walk;
     }
     /** Waits for current background work. Used by tests. */
     async settled() {
-      while (this.#walk || this.#sync) await (this.#walk ?? this.#sync);
+      while (this.#walks.size > 0 || this.#sync) await Promise.all([...this.#walks.values(), this.#sync]);
     }
-    async #walkHistory() {
+    async #walkHistory(site2) {
+      const key = HISTORY_KEY[site2];
       for (; ; ) {
-        const { history } = await this.#read();
+        const state = await this.#read();
+        const history = state[key];
         if (history.status !== "running") return;
         await this.#options.setWakeups(true);
         const wait = history.waitUntil - this.#now();
@@ -2049,75 +2078,131 @@ ${batch.map(addLine).join("\n")}`;
           await this.#sleep(wait);
           continue;
         }
-        if (history.listed && history.cursor >= history.problemIds.length) {
+        const request = nextRequest(site2, history);
+        if (!request) {
           await this.#update(
-            ({ history: h }) => h.status === "running" ? { history: { ...withoutMessage(h), status: "done" } } : void 0
+            (s) => s[key].status === "running" ? { [key]: { ...withoutMessage(s[key]), status: "done" } } : void 0
           );
           return;
         }
-        const request = history.listed ? { op: "problem", problemId: history.problemIds[history.cursor] } : { op: "completed" };
-        const reply = await this.#options.askPage(request);
-        await this.#recordStep(request, reply);
-        if (reply?.ok && reply.op === "problem") void this.sync();
+        const reply = await this.#options.askPage(site2, request);
+        let before = 0;
+        const after = await this.#update((s) => {
+          before = bulkCount(s, site2);
+          return this.#recordStep(site2, s, request, reply);
+        });
+        if (Math.floor(bulkCount(after, site2) / BULK_COMMIT_SIZE) > Math.floor(before / BULK_COMMIT_SIZE)) void this.sync();
       }
     }
-    #recordStep(request, reply) {
-      return this.#update((state) => {
-        const { history } = state;
-        const expected = history.listed ? history.problemIds[history.cursor] : void 0;
-        if (history.status === "idle" || expected !== (request.op === "problem" ? request.problemId : void 0)) return void 0;
-        if (history.status !== "running" && !reply?.ok) return void 0;
-        const now = this.#now();
-        const pause = now + STEP_DELAY + Math.random() * 500;
-        const base = withoutMessage(history);
-        if (reply?.ok && reply.op === "completed") {
-          const problemIds = [...new Set(reply.slugs.map((slug) => neetcodeIdForSlug(slug) ?? slug))].sort();
-          return { history: { ...base, listed: true, problemIds, attempts: 0, waitUntil: pause } };
+    #recordStep(site2, state, request, reply) {
+      const key = HISTORY_KEY[site2];
+      const history = state[key];
+      if (history.status === "idle" || JSON.stringify(nextRequest(site2, history)) !== JSON.stringify(request)) return void 0;
+      if (history.status !== "running" && !reply?.ok) return void 0;
+      const now = this.#now();
+      const pause = now + STEP_DELAY[site2] + Math.random() * 500;
+      if (reply?.ok) {
+        const { history: moved, ...changes } = this.#advance(state, history, reply);
+        return { ...changes, [key]: { ...withoutMessage(moved), attempts: 0, skipped: 0, waitUntil: pause } };
+      }
+      const base = withoutMessage(history);
+      const reason = reply ? reply.reason : "no_tab";
+      const message = FAILURES[reason](site2);
+      if (reason === "no_tab" || reason === "signed_out") return { [key]: { ...base, status: "failed", message } };
+      const attempts = history.attempts + 1;
+      if (reason === "failed" && attempts >= STEP_ATTEMPTS) {
+        if (!history.listed || history.skipped >= 2) {
+          const stopped = `${NAME[site2]} keeps answering in a way this extension does not understand. Your position is saved.`;
+          return {
+            [key]: { ...base, status: "failed", message: stopped },
+            errors: addError(state.errors, now, `${site2}_failed`, stopped)
+          };
         }
-        if (reply?.ok) {
+        const problem = history.problemIds[history.cursor];
+        const one = request.op === "lc-code";
+        const text = one ? `Skipped one submission of "${problem}": ${NAME[site2]} did not return its code.` : `Skipped "${problem}": ${NAME[site2]} did not return its submissions.`;
+        const moved = one ? afterCode(base) : nextProblem(base);
+        return {
+          [key]: { ...moved, attempts: 0, skipped: history.skipped + 1, waitUntil: pause },
+          errors: addError(state.errors, now, `${site2}_skipped`, text)
+        };
+      }
+      const backoff = Math.min(5e3 * 2 ** (attempts - 1), 6e5);
+      const asked = reply && !reply.ok && reply.retryAfter ? reply.retryAfter * 1e3 : 0;
+      return { [key]: { ...base, attempts, message, waitUntil: now + Math.max(backoff, asked) } };
+    }
+    /** Moves the position past a good reply and queues what it brought. */
+    #advance(state, history, reply) {
+      switch (reply.op) {
+        case "completed": {
+          const problemIds = [...new Set(reply.slugs.map((slug) => neetcodeIdForSlug(slug) ?? slug))].sort();
+          return { history: { ...history, listed: true, problemIds } };
+        }
+        case "problem": {
           const { problemId, tag, submissions } = reply.problem;
           const items = submissions.map((s) => this.#item("neetcode", "bulk", { problemId, ...tag ? { tag } : {}, ...s }));
           return {
             queue: enqueue(state.queue, items),
             ...tag ? { tags: { ...state.tags, [problemId]: tag } } : {},
-            history: {
-              ...base,
-              cursor: history.cursor + 1,
-              found: history.found + items.length,
-              attempts: 0,
-              skipped: 0,
-              waitUntil: pause
-            }
+            history: { ...nextProblem(history), found: history.found + items.length }
           };
         }
-        const reason = reply ? reply.reason : "no_tab";
-        const message = HISTORY_FAILURES[reason];
-        if (reason === "no_tab" || reason === "signed_out") return { history: { ...base, status: "failed", message } };
-        const attempts = history.attempts + 1;
-        if (reason === "failed" && attempts >= STEP_ATTEMPTS) {
-          if (request.op === "completed" || history.skipped >= 2) {
-            const stopped = "NeetCode keeps answering in a way this extension does not understand. Your position is saved.";
-            return {
-              history: { ...base, status: "failed", message: stopped },
-              errors: addError(state.errors, now, "neetcode_failed", stopped)
-            };
-          }
-          const skipped = `Skipped "${request.problemId}": NeetCode did not return its submissions.`;
-          return {
-            history: { ...base, cursor: history.cursor + 1, attempts: 0, skipped: history.skipped + 1, waitUntil: pause },
-            errors: addError(state.errors, now, "neetcode_skipped", skipped)
-          };
+        case "lc-problems": {
+          const problemIds = [.../* @__PURE__ */ new Set([...history.problemIds, ...reply.page.slugs])];
+          const { next } = reply.page;
+          return { history: { ...history, problemIds, listed: next === null, offset: next ?? 0 } };
         }
-        const backoff = Math.min(5e3 * 2 ** (attempts - 1), 6e5);
-        const asked = reply && !reply.ok && reply.retryAfter ? reply.retryAfter * 1e3 : 0;
-        return { history: { ...base, attempts, message, waitUntil: now + Math.max(backoff, asked) } };
-      });
+        case "lc-submissions": {
+          const codes = [.../* @__PURE__ */ new Set([...history.codes, ...reply.page.ids])];
+          const { next } = reply.page;
+          if (next !== null) return { history: { ...history, codes, offset: next } };
+          const known = new Set(state.leetcodeSaved);
+          const wanted = codes.filter((id) => !known.has(id)).reverse();
+          if (wanted.length === 0) return { history: nextProblem(history) };
+          return { history: { ...history, codes: wanted, collected: true, offset: 0 } };
+        }
+        case "lc-code": {
+          const { slug, language, code: code2, submittedAt } = reply.past;
+          const item = this.#item("leetcode", "bulk", {
+            problemId: slug,
+            language,
+            code: code2,
+            remoteId: history.codes[0],
+            ...isDatabaseLanguage(language) ? { database: true } : {},
+            ...submittedAt ? { submittedAt } : {}
+          });
+          return { queue: enqueue(state.queue, [item]), history: { ...afterCode(history), found: history.found + 1 } };
+        }
+      }
     }
   };
+  function nextRequest(site2, history) {
+    if (!history.listed) return site2 === "neetcode" ? { op: "completed" } : { op: "lc-problems", skip: history.offset };
+    const problemId = history.problemIds[history.cursor];
+    if (problemId === void 0) return void 0;
+    if (site2 === "neetcode") return { op: "problem", problemId };
+    if (history.collected) return { op: "lc-code", slug: problemId, id: history.codes[0] };
+    return { op: "lc-submissions", slug: problemId, offset: history.offset };
+  }
+  function nextProblem(history) {
+    return { ...history, cursor: history.cursor + 1, codes: [], collected: false, offset: 0 };
+  }
+  function afterCode(history) {
+    const codes = history.codes.slice(1);
+    return codes.length > 0 ? { ...history, codes } : nextProblem(history);
+  }
+  function bulkCount(state, site2) {
+    return state.queue.filter((i) => i.origin === "bulk" && i.site === site2).length;
+  }
+  function remember(state, itemIds) {
+    const ids = state.queue.flatMap((i) => i.remoteId && itemIds.has(i.id) ? [i.remoteId] : []);
+    return ids.length > 0 ? [.../* @__PURE__ */ new Set([...state.leetcodeSaved, ...ids])] : state.leetcodeSaved;
+  }
   function readyItems(state) {
-    const bulk = state.queue.filter((i) => i.origin === "bulk");
-    const wait = state.history.status === "running" && bulk.length < BULK_COMMIT_SIZE;
-    return state.queue.filter((i) => i.origin === "live" || !wait).map((i) => i.site === "neetcode" && i.tag === void 0 && Object.hasOwn(state.tags, i.problemId) ? { ...i, tag: state.tags[i.problemId] } : i);
+    const waiting = new Set(
+      SITES.filter((site2) => state[HISTORY_KEY[site2]].status === "running" && bulkCount(state, site2) < BULK_COMMIT_SIZE)
+    );
+    return state.queue.filter((i) => i.origin === "live" || !waiting.has(i.site)).map((i) => i.site === "neetcode" && i.tag === void 0 && Object.hasOwn(state.tags, i.problemId) ? { ...i, tag: state.tags[i.problemId] } : i);
   }
   function enqueue(queue, items) {
     const key = (i) => `${i.site}
@@ -2159,8 +2244,8 @@ ${i.code}`;
       else await chrome.alarms.clear(ALARM);
     }
   });
-  async function askPage(request) {
-    const tabs = await chrome.tabs.query({ url: `${NEETCODE}/*` });
+  async function askPage(site2, request) {
+    const tabs = await chrome.tabs.query({ url: `${site2 === "leetcode" ? LEETCODE : NEETCODE}/*` });
     let answer;
     for (const tab of tabs) {
       if (tab.id === void 0) continue;
@@ -2199,6 +2284,10 @@ ${i.code}`;
     }
     return void 0;
   }
+  function site(value) {
+    if (value !== "neetcode" && value !== "leetcode") throw new Error("Unknown site.");
+    return value;
+  }
   async function command(message) {
     switch (message.type) {
       case "state":
@@ -2219,11 +2308,11 @@ ${i.code}`;
       case "discard":
         return engine.discardPending();
       case "history-start":
-        return engine.startHistory();
+        return engine.startHistory(site(message.site));
       case "history-cancel":
-        return engine.cancelHistory();
+        return engine.cancelHistory(site(message.site));
       case "history-reset":
-        return engine.resetHistory();
+        return engine.resetHistory(site(message.site));
       default:
         throw new Error("Unknown request.");
     }

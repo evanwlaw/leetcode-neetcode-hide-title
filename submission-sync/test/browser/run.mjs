@@ -35,17 +35,35 @@ const PAGE = `<!doctype html><title>Problem</title><script>
 
 // The shapes LeetCode sent in a real session, with its polling.
 const LEETCODE = `<!doctype html><title>LeetCode</title><script>
+  // LeetCode's client asks for blobs.
+  const call = (method, url, body) => new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, url);
+    xhr.responseType = "blob";
+    xhr.onload = async () => resolve(JSON.parse(await xhr.response.text()));
+    xhr.send(body && JSON.stringify(body));
+  });
   window.submit = async (slug, question_id, typed_code) => {
-    const sent = await fetch("/problems/" + slug + "/submit/", { method: "POST", body: JSON.stringify({ lang: "python3", question_id, typed_code }) });
-    const { submission_id } = await sent.json();
+    const { submission_id } = await call("POST", "/problems/" + slug + "/submit/", { lang: "python3", question_id, typed_code });
     for (let state = ""; state !== "SUCCESS"; ) {
-      ({ state } = await (await fetch("/submissions/detail/" + submission_id + "/v2/check/")).json());
+      ({ state } = await call("GET", "/submissions/detail/" + submission_id + "/v2/check/"));
     }
   };
 </script>`;
 let polls = 0;
 
-function leetcode(path) {
+function leetcode(path, body) {
+  if (path === "/graphql/") {
+    const { operationName, variables } = JSON.parse(body);
+    if (operationName === "userProgressQuestionList") {
+      return { data: { userProgressQuestionList: { totalNum: 1, questions: [{ titleSlug: "two-sum", questionStatus: "SOLVED" }] } } };
+    }
+    if (operationName === "submissionList") {
+      return { data: { questionSubmissionList: { lastKey: null, hasNext: false, submissions: [{ id: "8", statusDisplay: "Accepted" }, { id: "7", statusDisplay: "Accepted" }] } } };
+    }
+    const code = `past ${variables.submissionId}`;
+    return { data: { submissionDetails: { code, timestamp: 1780968569, statusCode: 10, lang: { name: "python3" }, question: { titleSlug: "two-sum" } } } };
+  }
   if (path.endsWith("/submit/")) return { submission_id: 2226972109 };
   if (!path.endsWith("/check/")) return { type: "text/html", body: LEETCODE };
   if (polls++ < 2) return { state: "RUNNING_TESTS" };
@@ -76,7 +94,7 @@ const server = createServer({ key: await readFile(join(work, "key")), cert: awai
     res.writeHead(reply.status, { "Content-Type": "application/json" }).end(await reply.text());
     return;
   }
-  const reply = req.headers.host === "leetcode.com" ? leetcode(req.url) : neetcode(req.url, body, req.headers.authorization);
+  const reply = req.headers.host === "leetcode.com" ? leetcode(req.url, body) : neetcode(req.url, body, req.headers.authorization);
   res.writeHead(200, { "Content-Type": reply.type ?? "application/json" }).end(reply.type ? reply.body : JSON.stringify(reply));
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -93,8 +111,8 @@ const context = await chromium.launchPersistentContext(join(work, "profile"), {
   ],
 });
 
-async function until(check, what) {
-  for (let i = 0; i < 100; i++) {
+async function until(check, what, tries = 100) {
+  for (let i = 0; i < tries; i++) {
     if (await check()) return;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
@@ -167,8 +185,8 @@ try {
   assert.equal(github.files.get(`${algorithms}/two-integer-sum/submission-1.py`), "first\n");
 
   site.history.push({ statusDescription: "Accepted", language: "python", code: "older", date: "2025-01-01T00:00:00Z" });
-  await popup.click("#history-start");
-  await until(async () => (await popup.textContent("#history-text")).startsWith("Finished:"), "past sync");
+  await popup.click("#neetcode-start");
+  await until(async () => (await popup.textContent("#neetcode-text")).startsWith("Finished:"), "past sync");
   await until(() => github.log.length === 4, "past sync commit");
   assert.equal(github.log[3], "Add: two-integer-sum - submission-3");
   const asked = site.calls.filter((c) => c.data.functionId === "getCompletedProblems");
@@ -181,6 +199,11 @@ try {
   await until(() => github.log.length === 5, "LeetCode commit");
   assert.equal(github.files.get(`${algorithms}/two-integer-sum/submission-4.py`), "from leetcode");
   await lc.waitForSelector("submission-sync-notice", { state: "attached" });
+
+  await popup.click("#leetcode-start");
+  await until(() => github.log.length === 6, "past LeetCode sync", 200);
+  assert.match(github.log[5], /^Add: 2 submissions - leetcode bulk sync/);
+  assert.equal(github.files.get(`${algorithms}/two-integer-sum/submission-5.py`), "past 7");
   if (process.env.SHOTS) await popup.screenshot({ path: `${process.env.SHOTS}/popup.png`, fullPage: true });
 
   // Secrets stay where they belong.

@@ -8,6 +8,15 @@ export interface Observer {
   authorization?(value: string): void;
 }
 
+/** The answer as text, whichever form the site asked for. LeetCode uses blobs. */
+async function textOf(xhr: XMLHttpRequest): Promise<string> {
+  const response: unknown = xhr.response;
+  if (typeof response === "string") return response;
+  if (response instanceof Blob) return response.text();
+  if (response instanceof ArrayBuffer) return new TextDecoder().decode(response);
+  return JSON.stringify(response);
+}
+
 /** Watches the page's fetch and XMLHttpRequest calls without changing them. */
 export function observe(observer: Observer): void {
   const report = (name: string, request: unknown, response: string) => {
@@ -64,9 +73,7 @@ export function observe(observer: Observer): void {
         "load",
         () => {
           if (this.status < 200 || this.status > 299) return;
-          const { responseType } = this;
-          if (responseType === "" || responseType === "text") report(name, body, this.responseText);
-          else if (responseType === "json") report(name, body, JSON.stringify(this.response));
+          void textOf(this).then((text) => report(name, body, text), () => {});
         },
         { once: true },
       );

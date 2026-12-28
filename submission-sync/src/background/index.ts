@@ -1,5 +1,6 @@
 import type { HistoryReply, HistoryRequest } from "../core/messages.ts";
 import { checkLeetCodeEvent, checkNeetCodeEvent } from "../core/messages.ts";
+import type { Site } from "../core/types.ts";
 import { Engine } from "./engine.ts";
 
 const ALARM = "continue";
@@ -27,8 +28,8 @@ const engine = new Engine({
   },
 });
 
-async function askPage(request: HistoryRequest): Promise<HistoryReply | undefined> {
-  const tabs = await chrome.tabs.query({ url: `${NEETCODE}/*` });
+async function askPage(site: Site, request: HistoryRequest): Promise<HistoryReply | undefined> {
+  const tabs = await chrome.tabs.query({ url: `${site === "leetcode" ? LEETCODE : NEETCODE}/*` });
   let answer: HistoryReply | undefined;
   for (const tab of tabs) {
     if (tab.id === undefined) continue;
@@ -79,6 +80,11 @@ function siteEvent(sender: Sender, event: unknown): Promise<string | undefined> 
   return undefined;
 }
 
+function site(value: unknown): Site {
+  if (value !== "neetcode" && value !== "leetcode") throw new Error("Unknown site.");
+  return value;
+}
+
 async function command(message: Record<string, unknown>): Promise<unknown> {
   switch (message.type) {
     case "state":
@@ -99,11 +105,11 @@ async function command(message: Record<string, unknown>): Promise<unknown> {
     case "discard":
       return engine.discardPending();
     case "history-start":
-      return engine.startHistory();
+      return engine.startHistory(site(message.site));
     case "history-cancel":
-      return engine.cancelHistory();
+      return engine.cancelHistory(site(message.site));
     case "history-reset":
-      return engine.resetHistory();
+      return engine.resetHistory(site(message.site));
     default:
       throw new Error("Unknown request.");
   }

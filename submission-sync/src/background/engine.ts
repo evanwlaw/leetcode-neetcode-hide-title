@@ -44,7 +44,11 @@ interface State {
   lastSync: { at: number; message: string; files: number } | null;
   alreadySaved: number;
   block: Block | null;
+  /** NeetCode's past sync. Kept under this name since the first version. */
   history: HistoryState;
+  leetcodeHistory: HistoryState;
+  /** Past LeetCode submissions known to be in the repo. */
+  leetcodeSaved: string[];
   /** NeetCode's tag for each problem seen, which decides its topic folder. */
   tags: Record<string, string>;
   /** Length of NeetCode's submission history for each problem seen. */
@@ -62,22 +66,29 @@ const EMPTY: State = {
   alreadySaved: 0,
   block: null,
   history: EMPTY_HISTORY,
+  leetcodeHistory: EMPTY_HISTORY,
+  leetcodeSaved: [],
   tags: {},
   counts: {},
 };
 
-export type PublicState = Omit<State, "token" | "queue" | "tags" | "counts" | "history"> & {
+export type PublicHistory = Pick<HistoryState, "status" | "cursor" | "found" | "waitUntil" | "message"> & { total: number };
+
+export type PublicState = Pick<
+  State,
+  "settings" | "tokenExpiresAt" | "preview" | "errors" | "lastSync" | "alreadySaved" | "block"
+> & {
   hasToken: boolean;
   connected: boolean;
   pending: number;
   held: { problemId: string; reason: string }[];
-  history: Pick<HistoryState, "status" | "cursor" | "found" | "waitUntil" | "message"> & { total: number };
+  histories: Record<Site, PublicHistory>;
 };
 
 export interface EngineOptions {
   store: Store;
-  /** Asks an open, signed-in NeetCode tab. Undefined means no tab answered. */
-  askPage(request: HistoryRequest): Promise<HistoryReply | undefined>;
+  /** Asks an open, signed-in tab of that site. Undefined means no tab answered. */
+  askPage(site: Site, request: HistoryRequest): Promise<HistoryReply | undefined>;
   /** Wakes the worker about once a minute while there is unfinished work. */
   setWakeups(on: boolean): Promise<void>;
   fetch?: typeof fetch;
@@ -87,16 +98,19 @@ export interface EngineOptions {
 
 const UNTIL_RETRY = Number.MAX_SAFE_INTEGER;
 const MAX_CONFLICTS = 5;
-const STEP_DELAY = 1_500;
+const STEP_DELAY: Record<Site, number> = { neetcode: 1_500, leetcode: 2_000 };
+const SITES = ["neetcode", "leetcode"] as const;
 const STEP_ATTEMPTS = 4;
 /** Longest wait to sit through; anything longer is left to the wake-up alarm. */
 const LONGEST_SLEEP = 20_000;
 
-const HISTORY_FAILURES: Record<HistoryFailure | "no_tab", string> = {
-  no_tab: "Open neetcode.io in a tab, sign in, then press Resume.",
-  signed_out: "NeetCode did not accept the request. Reload your signed-in neetcode.io tab, then press Resume.",
-  rate_limited: "NeetCode asked to slow down. Waiting before the next request.",
-  failed: "NeetCode did not answer as expected. Trying again shortly.",
+const NAME: Record<Site, string> = { neetcode: "NeetCode", leetcode: "LeetCode" };
+const HISTORY_KEY = { neetcode: "history", leetcode: "leetcodeHistory" } as const;
+const FAILURES: Record<HistoryFailure | "no_tab", (site: Site) => string> = {
+  no_tab: (site) => `Open ${site}.${site === "neetcode" ? "io" : "com"} in a tab, sign in, then press Resume.`,
+  signed_out: (site) => `${NAME[site]} did not accept the request. Reload your signed-in ${NAME[site]} tab, then press Resume.`,
+  rate_limited: (site) => `${NAME[site]} asked to slow down. Waiting before the next request.`,
+  failed: (site) => `${NAME[site]} did not answer as expected. Trying again shortly.`,
 };
 
 const sameTarget = (a: RepoTarget, b: RepoTarget) => a.owner === b.owner && a.repo === b.repo && a.branch === b.branch;
@@ -128,7 +142,7 @@ export class Engine {
   #lock: Promise<unknown> = Promise.resolve();
   #sync: Promise<void> | undefined;
   #syncAgain = false;
-  #walk: Promise<void> | undefined;
+  readonly #walks = new Map<Site, Promise<void>>();
   /** Live submissions whose page is waiting to hear what happened. */
   readonly #notices = new Map<string, Notice | undefined>();
 
@@ -158,21 +172,29 @@ export class Engine {
   }
 
   async publicState(): Promise<PublicState> {
-    const { token, queue, tags: _tags, counts: _counts, history, ...rest } = await this.#read();
+    const state = await this.#read();
+    const { token, queue, settings, tokenExpiresAt, preview, errors, lastSync, alreadySaved, block } = state;
+    const summary = (h: HistoryState): PublicHistory => ({
+      status: h.status,
+      cursor: h.cursor,
+      total: h.problemIds.length,
+      found: h.found,
+      waitUntil: h.waitUntil,
+      ...(h.message ? { message: h.message } : {}),
+    });
     return {
-      ...rest,
+      settings,
+      tokenExpiresAt,
+      preview,
+      errors,
+      lastSync,
+      alreadySaved,
+      block,
       hasToken: token !== "",
-      connected: token !== "" && rest.settings.owner !== "" && rest.settings.repo !== "",
+      connected: token !== "" && settings.owner !== "" && settings.repo !== "",
       pending: queue.filter((i) => !i.held).length,
       held: queue.filter((i) => i.held).map((i) => ({ problemId: i.problemId, reason: i.held! })),
-      history: {
-        status: history.status,
-        cursor: history.cursor,
-        total: history.problemIds.length,
-        found: history.found,
-        waitUntil: history.waitUntil,
-        ...(history.message ? { message: history.message } : {}),
-      },
+      histories: { neetcode: summary(state.history), leetcode: summary(state.leetcodeHistory) },
     };
   }
 
@@ -180,7 +202,7 @@ export class Engine {
 
   /** Continues whatever a stopped worker left behind. */
   async resume(): Promise<void> {
-    void this.#startWalk();
+    for (const site of SITES) void this.#startWalk(site);
     await this.sync();
   }
 
@@ -262,7 +284,7 @@ export class Engine {
     await this.#update((state) => ({
       settings: { ...settings, sites: state.settings.sites },
       block: null,
-      ...(sameTarget(settings, state.settings) ? {} : { preview: null }),
+      ...(sameTarget(settings, state.settings) ? {} : { preview: null, leetcodeSaved: [] }),
       ...(newToken ? { token: newToken, tokenExpiresAt: "" } : {}),
     }));
     void this.sync();
@@ -276,7 +298,7 @@ export class Engine {
   async setSite(site: unknown, on: unknown): Promise<void> {
     if ((site !== "neetcode" && site !== "leetcode") || typeof on !== "boolean") return;
     await this.#update(({ settings }) => ({ settings: { ...settings, sites: { ...settings.sites, [site]: on } } }));
-    if (site === "neetcode" && !on) await this.cancelHistory();
+    if (!on) await this.cancelHistory(site);
   }
 
   async retry(): Promise<void> {
@@ -372,6 +394,7 @@ export class Engine {
     const held = new Map(plan.held.map((h) => [h.itemId, h.reason]));
     const planned = new Set(items.map((i) => i.id));
     await this.#update((s) => ({
+      ...(settings.dryRun ? {} : { leetcodeSaved: remember(s, done) }),
       alreadySaved: s.alreadySaved + s.queue.filter((i) => done.has(i.id)).length,
       queue: s.queue
         .filter((i) => !done.has(i.id))
@@ -412,6 +435,7 @@ export class Engine {
       const written = new Set(commit.files.map((f) => f.itemId));
       for (const file of commit.files) this.#tell(file.itemId, `Accepted. Saved to GitHub as ${fileName(file.path)}.`);
       await this.#update((s) => ({
+        leetcodeSaved: remember(s, written),
         queue: s.queue.filter((i) => !written.has(i.id)),
         lastSync: { at: this.#now(), message: commit.message.split("\n")[0]!, files: commit.files.length },
       }));
@@ -439,49 +463,60 @@ export class Engine {
     const state = await this.#read();
     const waiting = state.token !== "" && state.block?.until !== UNTIL_RETRY && !state.settings.dryRun && readyItems(state).some((i) => !i.held);
     const blockedPreview = state.settings.dryRun && state.block !== null && state.block.until !== UNTIL_RETRY;
-    await this.#options.setWakeups(waiting || blockedPreview || state.history.status === "running");
+    await this.#options.setWakeups(waiting || blockedPreview || SITES.some((site) => state[HISTORY_KEY[site]].status === "running"));
   }
 
   // ---- Past submissions ----------------------------------------------------
 
-  async startHistory(): Promise<void> {
-    await this.#update(({ history, settings }) => {
-      if (history.status === "running" || !settings.sites.neetcode) return undefined;
+  async startHistory(site: Site): Promise<void> {
+    const key = HISTORY_KEY[site];
+    await this.#update((state) => {
+      const history = state[key];
+      if (history.status === "running" || !state.settings.sites[site]) return undefined;
       const continuing = history.status === "cancelled" || history.status === "failed";
-      const { message: _message, ...kept } = continuing ? history : EMPTY_HISTORY;
-      return { history: { ...kept, status: "running", attempts: 0, skipped: 0, waitUntil: 0 } };
+      const kept = continuing ? withoutMessage({ ...EMPTY_HISTORY, ...history }) : EMPTY_HISTORY;
+      return { [key]: { ...kept, status: "running", attempts: 0, skipped: 0, waitUntil: 0 } };
     });
-    void this.#startWalk();
+    void this.#startWalk(site);
   }
 
-  async cancelHistory(): Promise<void> {
-    await this.#update(({ history }) =>
-      history.status === "running" ? { history: { ...withoutMessage(history), status: "cancelled" } } : undefined,
+  async cancelHistory(site: Site): Promise<void> {
+    const key = HISTORY_KEY[site];
+    await this.#update((state) =>
+      state[key].status === "running" ? { [key]: { ...withoutMessage(state[key]), status: "cancelled" } } : undefined,
     );
     void this.sync();
   }
 
   /** Forgets the saved position, so the next start covers everything again. */
-  async resetHistory(): Promise<void> {
-    await this.#update(({ history }) => (history.status === "running" ? undefined : { history: EMPTY_HISTORY }));
+  async resetHistory(site: Site): Promise<void> {
+    const key = HISTORY_KEY[site];
+    await this.#update((state) =>
+      state[key].status === "running" ? undefined : { [key]: EMPTY_HISTORY, ...(site === "leetcode" ? { leetcodeSaved: [] } : {}) },
+    );
   }
 
-  #startWalk(): Promise<void> {
-    this.#walk ??= this.#walkHistory().finally(() => {
-      this.#walk = undefined;
+  #startWalk(site: Site): Promise<void> {
+    const current = this.#walks.get(site);
+    if (current) return current;
+    const walk = this.#walkHistory(site).finally(() => {
+      this.#walks.delete(site);
       return this.sync();
     });
-    return this.#walk;
+    this.#walks.set(site, walk);
+    return walk;
   }
 
   /** Waits for current background work. Used by tests. */
   async settled(): Promise<void> {
-    while (this.#walk || this.#sync) await (this.#walk ?? this.#sync);
+    while (this.#walks.size > 0 || this.#sync) await Promise.all([...this.#walks.values(), this.#sync]);
   }
 
-  async #walkHistory(): Promise<void> {
+  async #walkHistory(site: Site): Promise<void> {
+    const key = HISTORY_KEY[site];
     for (;;) {
-      const { history } = await this.#read();
+      const state = await this.#read();
+      const history = state[key];
       if (history.status !== "running") return;
       await this.#options.setWakeups(true);
       const wait = history.waitUntil - this.#now();
@@ -490,85 +525,151 @@ export class Engine {
         await this.#sleep(wait);
         continue;
       }
-      if (history.listed && history.cursor >= history.problemIds.length) {
-        await this.#update(({ history: h }) =>
-          h.status === "running" ? { history: { ...withoutMessage(h), status: "done" } } : undefined,
+      const request = nextRequest(site, history);
+      if (!request) {
+        await this.#update((s) =>
+          s[key].status === "running" ? { [key]: { ...withoutMessage(s[key]), status: "done" } } : undefined,
         );
         return;
       }
-      const request: HistoryRequest = history.listed
-        ? { op: "problem", problemId: history.problemIds[history.cursor]! }
-        : { op: "completed" };
-      const reply = await this.#options.askPage(request);
-      await this.#recordStep(request, reply);
-      if (reply?.ok && reply.op === "problem") void this.sync();
+      const reply = await this.#options.askPage(site, request);
+      let before = 0;
+      const after = await this.#update((s) => {
+        before = bulkCount(s, site);
+        return this.#recordStep(site, s, request, reply);
+      });
+      // Plan once per full batch, not once per submission.
+      if (Math.floor(bulkCount(after, site) / BULK_COMMIT_SIZE) > Math.floor(before / BULK_COMMIT_SIZE)) void this.sync();
     }
   }
 
-  #recordStep(request: HistoryRequest, reply: HistoryReply | undefined): Promise<State> {
-    return this.#update((state) => {
-      const { history } = state;
-      // The position was reset while this request was under way.
-      const expected = history.listed ? history.problemIds[history.cursor] : undefined;
-      if (history.status === "idle" || expected !== (request.op === "problem" ? request.problemId : undefined)) return undefined;
-      if (history.status !== "running" && !reply?.ok) return undefined;
-      const now = this.#now();
-      const pause = now + STEP_DELAY + Math.random() * 500;
-      const base = withoutMessage(history);
+  #recordStep(site: Site, state: State, request: HistoryRequest, reply: HistoryReply | undefined): Partial<State> | undefined {
+    const key = HISTORY_KEY[site];
+    const history = state[key];
+    // The position was reset while this request was under way.
+    if (history.status === "idle" || JSON.stringify(nextRequest(site, history)) !== JSON.stringify(request)) return undefined;
+    if (history.status !== "running" && !reply?.ok) return undefined;
+    const now = this.#now();
+    const pause = now + STEP_DELAY[site] + Math.random() * 500;
 
-      if (reply?.ok && reply.op === "completed") {
-        const problemIds = [...new Set(reply.slugs.map((slug) => neetcodeIdForSlug(slug) ?? slug))].sort();
-        return { history: { ...base, listed: true, problemIds, attempts: 0, waitUntil: pause } };
+    if (reply?.ok) {
+      const { history: moved, ...changes } = this.#advance(state, history, reply);
+      return { ...changes, [key]: { ...withoutMessage(moved), attempts: 0, skipped: 0, waitUntil: pause } };
+    }
+
+    const base = withoutMessage(history);
+    const reason = reply ? reply.reason : "no_tab";
+    const message = FAILURES[reason](site);
+    if (reason === "no_tab" || reason === "signed_out") return { [key]: { ...base, status: "failed", message } };
+
+    const attempts = history.attempts + 1;
+    if (reason === "failed" && attempts >= STEP_ATTEMPTS) {
+      if (!history.listed || history.skipped >= 2) {
+        const stopped = `${NAME[site]} keeps answering in a way this extension does not understand. Your position is saved.`;
+        return {
+          [key]: { ...base, status: "failed", message: stopped },
+          errors: addError(state.errors, now, `${site}_failed`, stopped),
+        };
       }
-      if (reply?.ok) {
+      const problem = history.problemIds[history.cursor]!;
+      const one = request.op === "lc-code";
+      const text = one
+        ? `Skipped one submission of "${problem}": ${NAME[site]} did not return its code.`
+        : `Skipped "${problem}": ${NAME[site]} did not return its submissions.`;
+      const moved = one ? afterCode(base) : nextProblem(base);
+      return {
+        [key]: { ...moved, attempts: 0, skipped: history.skipped + 1, waitUntil: pause },
+        errors: addError(state.errors, now, `${site}_skipped`, text),
+      };
+    }
+    const backoff = Math.min(5_000 * 2 ** (attempts - 1), 600_000);
+    const asked = reply && !reply.ok && reply.retryAfter ? reply.retryAfter * 1000 : 0;
+    return { [key]: { ...base, attempts, message, waitUntil: now + Math.max(backoff, asked) } };
+  }
+
+  /** Moves the position past a good reply and queues what it brought. */
+  #advance(state: State, history: HistoryState, reply: HistoryReply & { ok: true }): Partial<State> & { history: HistoryState } {
+    switch (reply.op) {
+      case "completed": {
+        const problemIds = [...new Set(reply.slugs.map((slug) => neetcodeIdForSlug(slug) ?? slug))].sort();
+        return { history: { ...history, listed: true, problemIds } };
+      }
+      case "problem": {
         const { problemId, tag, submissions } = reply.problem;
         const items = submissions.map((s) => this.#item("neetcode", "bulk", { problemId, ...(tag ? { tag } : {}), ...s }));
         return {
           queue: enqueue(state.queue, items),
           ...(tag ? { tags: { ...state.tags, [problemId]: tag } } : {}),
-          history: {
-            ...base,
-            cursor: history.cursor + 1,
-            found: history.found + items.length,
-            attempts: 0,
-            skipped: 0,
-            waitUntil: pause,
-          },
+          history: { ...nextProblem(history), found: history.found + items.length },
         };
       }
-
-      const reason = reply ? reply.reason : "no_tab";
-      const message = HISTORY_FAILURES[reason];
-      if (reason === "no_tab" || reason === "signed_out") return { history: { ...base, status: "failed", message } };
-
-      const attempts = history.attempts + 1;
-      if (reason === "failed" && attempts >= STEP_ATTEMPTS) {
-        if (request.op === "completed" || history.skipped >= 2) {
-          const stopped = "NeetCode keeps answering in a way this extension does not understand. Your position is saved.";
-          return {
-            history: { ...base, status: "failed", message: stopped },
-            errors: addError(state.errors, now, "neetcode_failed", stopped),
-          };
-        }
-        const skipped = `Skipped "${request.problemId}": NeetCode did not return its submissions.`;
-        return {
-          history: { ...base, cursor: history.cursor + 1, attempts: 0, skipped: history.skipped + 1, waitUntil: pause },
-          errors: addError(state.errors, now, "neetcode_skipped", skipped),
-        };
+      case "lc-problems": {
+        const problemIds = [...new Set([...history.problemIds, ...reply.page.slugs])];
+        const { next } = reply.page;
+        return { history: { ...history, problemIds, listed: next === null, offset: next ?? 0 } };
       }
-      const backoff = Math.min(5_000 * 2 ** (attempts - 1), 600_000);
-      const asked = reply && !reply.ok && reply.retryAfter ? reply.retryAfter * 1000 : 0;
-      return { history: { ...base, attempts, message, waitUntil: now + Math.max(backoff, asked) } };
-    });
+      case "lc-submissions": {
+        const codes = [...new Set([...history.codes, ...reply.page.ids])];
+        const { next } = reply.page;
+        if (next !== null) return { history: { ...history, codes, offset: next } };
+        const known = new Set(state.leetcodeSaved);
+        // LeetCode lists the newest first. Files are numbered oldest first.
+        const wanted = codes.filter((id) => !known.has(id)).reverse();
+        if (wanted.length === 0) return { history: nextProblem(history) };
+        return { history: { ...history, codes: wanted, collected: true, offset: 0 } };
+      }
+      case "lc-code": {
+        const { slug, language, code, submittedAt } = reply.past;
+        const item = this.#item("leetcode", "bulk", {
+          problemId: slug,
+          language,
+          code,
+          remoteId: history.codes[0]!,
+          ...(isDatabaseLanguage(language) ? { database: true } : {}),
+          ...(submittedAt ? { submittedAt } : {}),
+        });
+        return { queue: enqueue(state.queue, [item]), history: { ...afterCode(history), found: history.found + 1 } };
+      }
+    }
   }
+}
+
+/** The next thing to ask the site for, or undefined when everything is done. */
+function nextRequest(site: Site, history: HistoryState): HistoryRequest | undefined {
+  if (!history.listed) return site === "neetcode" ? { op: "completed" } : { op: "lc-problems", skip: history.offset };
+  const problemId = history.problemIds[history.cursor];
+  if (problemId === undefined) return undefined;
+  if (site === "neetcode") return { op: "problem", problemId };
+  if (history.collected) return { op: "lc-code", slug: problemId, id: history.codes[0]! };
+  return { op: "lc-submissions", slug: problemId, offset: history.offset };
+}
+
+function nextProblem(history: HistoryState): HistoryState {
+  return { ...history, cursor: history.cursor + 1, codes: [], collected: false, offset: 0 };
+}
+
+function afterCode(history: HistoryState): HistoryState {
+  const codes = history.codes.slice(1);
+  return codes.length > 0 ? { ...history, codes } : nextProblem(history);
+}
+
+function bulkCount(state: State, site: Site): number {
+  return state.queue.filter((i) => i.origin === "bulk" && i.site === site).length;
+}
+
+/** Adds past LeetCode submissions that are now in the repo. */
+function remember(state: State, itemIds: ReadonlySet<string>): string[] {
+  const ids = state.queue.flatMap((i) => (i.remoteId && itemIds.has(i.id) ? [i.remoteId] : []));
+  return ids.length > 0 ? [...new Set([...state.leetcodeSaved, ...ids])] : state.leetcodeSaved;
 }
 
 /** Items to plan now. A past sync is written in full batches while it runs. */
 function readyItems(state: State): QueueItem[] {
-  const bulk = state.queue.filter((i) => i.origin === "bulk");
-  const wait = state.history.status === "running" && bulk.length < BULK_COMMIT_SIZE;
+  const waiting = new Set(
+    SITES.filter((site) => state[HISTORY_KEY[site]].status === "running" && bulkCount(state, site) < BULK_COMMIT_SIZE),
+  );
   return state.queue
-    .filter((i) => i.origin === "live" || !wait)
+    .filter((i) => i.origin === "live" || !waiting.has(i.site))
     .map((i) => (i.site === "neetcode" && i.tag === undefined && Object.hasOwn(state.tags, i.problemId) ? { ...i, tag: state.tags[i.problemId]! } : i));
 }
 

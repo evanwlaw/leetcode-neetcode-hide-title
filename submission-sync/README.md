@@ -4,10 +4,6 @@ A Chrome and Brave extension (Manifest V3) that saves your accepted NeetCode
 and LeetCode submissions to your own GitHub repo, in the same layout NeetCode's GitHub Sync
 uses. The repo can be private.
 
-**Status:** new submissions sync from both sites. Past submissions sync from
-NeetCode only: LeetCode's history requests still have to be captured from a
-signed-in browser.
-
 ## Install
 
 1. Open `chrome://extensions` or `brave://extensions`.
@@ -54,10 +50,12 @@ To drop the list instead, choose **Clear waiting** in the popup.
 After each accepted submission, a short message in the corner of the page says
 what happened to it. It names the file but not the problem.
 
-**Sync past submissions** reads your history through an open, signed-in NeetCode
-tab, one problem at a time. Keep that tab open. You can cancel and resume, even
+**Sync past submissions** reads your history through an open, signed-in tab of
+that site, one request at a time. Keep that tab open. You can cancel and resume, even
 after a browser restart. It covers problems NeetCode lists as
-completed, and it cannot recover history you reset on NeetCode.
+completed, and it cannot recover history you reset on NeetCode. LeetCode needs
+one request, about two seconds, for each accepted submission, so a long history
+takes a while. Submissions already written are not fetched again.
 
 ## What it writes
 
@@ -65,7 +63,7 @@ completed, and it cannot recover history you reset on NeetCode.
 | --- | --- |
 | Path | `<topic>/<problem-id>/submission-<N>.<ext>` |
 | Commit | `Add: <problem-id> - submission-<N>` |
-| Past sync | Up to 25 files per commit: `Add: 25 submissions - neetcode bulk sync` |
+| Past sync | Up to 25 files per commit, such as `Add: 25 submissions - leetcode bulk sync` |
 
 - `N` is the position in NeetCode's history, counting failed submissions. If
   that number is taken or unknown, the next number after the highest is used.
@@ -85,7 +83,7 @@ completed, and it cannot recover history you reset on NeetCode.
 | GitHub can't find this repo with this token | Check the owner and repo names, and that the token covers that repo. GitHub gives the same answer for both. |
 | The repo has no branch named … | Fix the branch in Options. |
 | GitHub's rate limit was reached | Nothing. It resumes by itself. |
-| Open neetcode.io in a tab / did not accept the request | Reload a signed-in NeetCode tab, then choose **Resume**. |
+| Open the site in a tab / did not accept the request | Reload a signed-in tab of that site, then choose **Resume**. |
 | Not filed: … topic folder is not known yet | Open that problem on NeetCode. |
 | A submission did not appear | Reload the tab. Tabs opened before the extension was installed or updated are not watched. |
 

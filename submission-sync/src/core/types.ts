@@ -21,6 +21,8 @@ export interface QueueItem extends Submission {
   id: string;
   origin: "live" | "bulk";
   queuedAt: number;
+  /** LeetCode's number for a past submission, so it is fetched only once. */
+  remoteId?: string;
   /** Set when the item cannot be filed without a person's help. */
   held?: string;
 }
@@ -67,6 +69,12 @@ export interface HistoryState {
   /** Problems skipped in a row, to notice when every request is failing. */
   skipped: number;
   waitUntil: number;
+  /** LeetCode: where the next page of the current list starts. */
+  offset: number;
+  /** LeetCode: submissions of the current problem still to fetch. */
+  codes: string[];
+  /** LeetCode: whether `codes` holds the whole list for the current problem. */
+  collected: boolean;
   message?: string;
 }
 
@@ -79,4 +87,7 @@ export const EMPTY_HISTORY: HistoryState = {
   attempts: 0,
   skipped: 0,
   waitUntil: 0,
+  offset: 0,
+  codes: [],
+  collected: false,
 };

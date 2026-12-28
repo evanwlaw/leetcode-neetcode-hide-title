@@ -1,6 +1,6 @@
-import type { PublicState } from "../background/engine.ts";
+import type { PublicHistory, PublicState } from "../background/engine.ts";
 
-export type { PublicState };
+export type { PublicHistory, PublicState };
 
 export async function send<T = unknown>(type: string, fields: object = {}): Promise<T> {
   const reply = (await chrome.runtime.sendMessage({ type, ...fields })) as { ok: boolean; result?: T; error?: string } | undefined;

@@ -1,11 +1,37 @@
-import { byId, count, el, type PublicState, send, watch, when } from "./common.ts";
+import { byId, count, el, type PublicHistory, type PublicState, send, watch, when } from "./common.ts";
 
 const MAX_COMMITS = 50;
 const SITES = ["neetcode", "leetcode"] as const;
 
+function drawHistory(site: (typeof SITES)[number], history: PublicHistory, enabled: boolean): void {
+  const running = history.status === "running";
+  const resumable = history.status === "cancelled" || history.status === "failed";
+  const start = byId<HTMLButtonElement>(`${site}-start`);
+  start.textContent = resumable ? "Resume past submissions" : "Sync past submissions";
+  start.hidden = running;
+  start.disabled = !enabled;
+  byId(`${site}-cancel`).hidden = !running;
+  byId(`${site}-reset`).hidden = !resumable;
+  const progress = byId<HTMLProgressElement>(`${site}-progress`);
+  progress.hidden = history.status === "idle" || history.total === 0;
+  progress.max = Math.max(history.total, 1);
+  progress.value = history.cursor;
+  const position = `${history.cursor} of ${count(history.total, "problem")}, ${history.found.toLocaleString()} accepted found`;
+  byId(`${site}-text`).textContent =
+    history.status === "idle"
+      ? ""
+      : [
+          history.status === "done" ? "Finished:" : resumable ? "Stopped at" : "",
+          history.total ? position : running ? "Getting your list of solved problems" : "the start",
+          history.message ? `· ${history.message}` : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+}
+
 async function draw(): Promise<void> {
   const state = await send<PublicState>("state");
-  const { settings, history, block } = state;
+  const { settings, block } = state;
 
   const status = byId("status");
   const blocked = block !== null && block.until > Date.now();
@@ -25,29 +51,7 @@ async function draw(): Promise<void> {
 
   for (const site of SITES) byId<HTMLInputElement>(site).checked = settings.sites[site];
 
-  const running = history.status === "running";
-  const resumable = history.status === "cancelled" || history.status === "failed";
-  const start = byId<HTMLButtonElement>("history-start");
-  start.textContent = resumable ? "Resume past submissions" : "Sync past submissions";
-  start.hidden = running;
-  start.disabled = !settings.sites.neetcode;
-  byId("history-cancel").hidden = !running;
-  byId("history-reset").hidden = !resumable;
-  const progress = byId<HTMLProgressElement>("history-progress");
-  progress.hidden = history.status === "idle" || history.total === 0;
-  progress.max = Math.max(history.total, 1);
-  progress.value = history.cursor;
-  const position = `${history.cursor} of ${count(history.total, "problem")}, ${history.found.toLocaleString()} accepted found`;
-  byId("history-text").textContent =
-    history.status === "idle"
-      ? ""
-      : [
-          history.status === "done" ? "Finished:" : resumable ? "Stopped at" : "",
-          history.total ? position : running ? "Getting your list of completed problems" : "the start",
-          history.message ? `· ${history.message}` : "",
-        ]
-          .filter(Boolean)
-          .join(" ");
+  for (const site of SITES) drawHistory(site, state.histories[site], settings.sites[site]);
 
   const preview = byId("preview");
   const commits = state.preview?.commits ?? [];
@@ -79,9 +83,9 @@ function on(id: string, type: string, fields: object = {}): void {
   });
 }
 
-on("history-start", "history-start");
-on("history-cancel", "history-cancel");
-on("history-reset", "history-reset");
+for (const site of SITES) {
+  for (const action of ["start", "cancel", "reset"]) on(`${site}-${action}`, `history-${action}`, { site });
+}
 on("retry", "retry");
 byId("options").addEventListener("click", () => void chrome.runtime.openOptionsPage());
 byId("setup-button").addEventListener("click", () => void chrome.runtime.openOptionsPage());
