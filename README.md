@@ -9,6 +9,9 @@ A blurred item reveals on hover, or stays revealed if you click it.
 Works in Brave (and any Chromium browser) as an unpacked Manifest V3
 extension — no Chrome Web Store listing needed.
 
+This repo also holds [Submission Sync](submission-sync/README.md), a separate
+extension that saves accepted submissions to a GitHub repo.
+
 ## Install (Brave or Chrome)
 
 1. Open `brave://extensions` (or `chrome://extensions`).
