@@ -22,7 +22,6 @@ p { margin: 6px 0; overflow-wrap: anywhere; }
 header, .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 section { padding: 12px 0; border-bottom: 1px solid var(--line); }
 .quiet { color: var(--quiet); font-size: 13px; }
-.off { color: var(--quiet); margin-top: 10px; }
 .good { color: var(--accent); }
 .bad { color: var(--bad); }
 .tag { font-size: 13px; color: var(--quiet); overflow-wrap: anywhere; text-align: right; }

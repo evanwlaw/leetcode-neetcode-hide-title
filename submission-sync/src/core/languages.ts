@@ -32,3 +32,10 @@ export function extensionFor(language: string): string {
   const key = language.toLowerCase();
   return Object.hasOwn(EXTENSIONS, key) ? EXTENSIONS[key]! : "txt";
 }
+
+/** Languages LeetCode only offers for its database problems. */
+const DATABASE = new Set(["mysql", "mssql", "oraclesql", "postgresql", "pythondata"]);
+
+export function isDatabaseLanguage(language: string): boolean {
+  return DATABASE.has(language.toLowerCase());
+}

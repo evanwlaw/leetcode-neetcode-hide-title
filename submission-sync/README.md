@@ -1,18 +1,19 @@
 # Submission Sync
 
 A Chrome and Brave extension (Manifest V3) that saves your accepted NeetCode
-submissions to your own GitHub repo, in the same layout NeetCode's GitHub Sync
+and LeetCode submissions to your own GitHub repo, in the same layout NeetCode's GitHub Sync
 uses. The repo can be private.
 
-**Status:** NeetCode works. LeetCode is not available yet: its requests still
-have to be captured from a signed-in browser before an adapter can be written.
+**Status:** new submissions sync from both sites. Past submissions sync from
+NeetCode only: LeetCode's history requests still have to be captured from a
+signed-in browser.
 
 ## Install
 
 1. Open `chrome://extensions` or `brave://extensions`.
 2. Turn on **Developer mode**.
 3. Choose **Load unpacked** and pick this folder's `dist` folder.
-4. Reload any NeetCode tab that was already open.
+4. Reload any NeetCode or LeetCode tab that was already open.
 
 It is separate from the spoiler hider in the parent folder. You can use both.
 
@@ -68,6 +69,9 @@ completed, and it cannot recover history you reset on NeetCode.
 
 - `N` is the position in NeetCode's history, counting failed submissions. If
   that number is taken or unknown, the next number after the highest is used.
+- LeetCode problems go in NeetCode's folder for the same problem, matched by
+  slug: `two-sum` is filed under `two-integer-sum`. A problem NeetCode does not
+  have uses its LeetCode slug. LeetCode submissions always take the next number.
 - Code that is already in the problem's folder is skipped.
 - Existing files are never replaced or deleted, and the branch is never
   force-pushed.
@@ -83,13 +87,13 @@ completed, and it cannot recover history you reset on NeetCode.
 | GitHub's rate limit was reached | Nothing. It resumes by itself. |
 | Open neetcode.io in a tab / did not accept the request | Reload a signed-in NeetCode tab, then choose **Resume**. |
 | Not filed: … topic folder is not known yet | Open that problem on NeetCode. |
-| A submission did not appear | Reload the NeetCode tab. Tabs opened before the extension was installed or updated are not watched. |
+| A submission did not appear | Reload the tab. Tabs opened before the extension was installed or updated are not watched. |
 
 After fixing a token, permission or repo problem, choose **Retry** in the popup.
 
 ## How it works
 
-- `src/page` runs in NeetCode's page and watches the site's own API requests, so
+- `src/page` runs in each site's page and watches the site's own API requests, so
   the code is exactly what was submitted. "Run" uses a different request and is
   ignored. NeetCode's sign-in token is only ever sent back to NeetCode.
 - `src/content` checks each message and passes it to the extension.
@@ -99,13 +103,13 @@ After fixing a token, permission or repo problem, choose **Retry** in the popup.
 - `src/core` holds the mapping, numbering, and GitHub client.
 - `src/core/problem-table.json` pairs LeetCode slugs with NeetCode's IDs.
 
-These request formats are not a documented API, so a change on NeetCode's side
-can stop the sync until the adapter is updated. A script running in NeetCode's
+These request formats are not a documented API, so a change on either site
+can stop the sync until the adapter is updated. A script running in the site's
 page could imitate a submission. The worst it can do is add a new file under a
 valid problem path: it cannot reach the token, settings or existing files.
 
 There are no analytics, remote code or other servers. The extension can reach
-`neetcode.io` and `api.github.com` only.
+`neetcode.io`, `leetcode.com` and `api.github.com` only.
 
 ## Develop
 

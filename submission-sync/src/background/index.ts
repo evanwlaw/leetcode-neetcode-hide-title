@@ -1,9 +1,10 @@
 import type { HistoryReply, HistoryRequest } from "../core/messages.ts";
-import { checkNeetCodeEvent } from "../core/messages.ts";
+import { checkLeetCodeEvent, checkNeetCodeEvent } from "../core/messages.ts";
 import { Engine } from "./engine.ts";
 
 const ALARM = "continue";
 const NEETCODE = "https://neetcode.io";
+const LEETCODE = "https://leetcode.com";
 
 // Content scripts must never be able to read the token.
 const locked = chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
@@ -64,8 +65,18 @@ function fromExtensionPage(sender: Sender): boolean {
   return sender.id === chrome.runtime.id && (sender.url ?? "").startsWith(chrome.runtime.getURL(""));
 }
 
-function fromNeetCode(sender: Sender): boolean {
-  return sender.id === chrome.runtime.id && sender.frameId === 0 && sender.origin === NEETCODE && sender.tab !== undefined;
+/** Saves a page's report. Undefined means it was not a valid one. */
+function siteEvent(sender: Sender, event: unknown): Promise<string | undefined> | undefined {
+  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || sender.tab === undefined) return undefined;
+  if (sender.origin === NEETCODE) {
+    const checked = checkNeetCodeEvent(event);
+    return checked && engine.onNeetCodeEvent(checked);
+  }
+  if (sender.origin === LEETCODE) {
+    const checked = checkLeetCodeEvent(event);
+    return checked && engine.onLeetCodeEvent(checked);
+  }
+  return undefined;
 }
 
 async function command(message: Record<string, unknown>): Promise<unknown> {
@@ -103,11 +114,11 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
   const data = message as Record<string, unknown>;
 
   let work: Promise<unknown>;
-  if (data.type === "neetcode-event") {
-    const event = fromNeetCode(sender) ? checkNeetCodeEvent(data.event) : undefined;
-    if (!event) return;
+  if (data.type === "site-event") {
+    const saved = siteEvent(sender, data.event);
+    if (!saved) return;
     const tab = sender.tab!.id;
-    work = engine.onNeetCodeEvent(event).then((id) => {
+    work = saved.then((id) => {
       if (id && tab !== undefined) void notify(tab, id);
     });
   } else {

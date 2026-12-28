@@ -1,6 +1,7 @@
 import { byId, count, el, type PublicState, send, watch, when } from "./common.ts";
 
 const MAX_COMMITS = 50;
+const SITES = ["neetcode", "leetcode"] as const;
 
 async function draw(): Promise<void> {
   const state = await send<PublicState>("state");
@@ -22,7 +23,7 @@ async function draw(): Promise<void> {
   byId("last").textContent = state.lastSync ? `${when(state.lastSync.at)} · ${state.lastSync.message}` : "Nothing written yet";
   byId("pending").textContent = `${count(state.pending, "submission")} waiting · ${state.alreadySaved.toLocaleString()} already in the repo`;
 
-  byId<HTMLInputElement>("neetcode").checked = settings.sites.neetcode;
+  for (const site of SITES) byId<HTMLInputElement>(site).checked = settings.sites[site];
 
   const running = history.status === "running";
   const resumable = history.status === "cancelled" || history.status === "failed";
@@ -84,9 +85,11 @@ on("history-reset", "history-reset");
 on("retry", "retry");
 byId("options").addEventListener("click", () => void chrome.runtime.openOptionsPage());
 byId("setup-button").addEventListener("click", () => void chrome.runtime.openOptionsPage());
-byId<HTMLInputElement>("neetcode").addEventListener("change", (event) => {
-  void send("set-site", { site: "neetcode", on: (event.target as HTMLInputElement).checked });
-});
+for (const site of SITES) {
+  byId<HTMLInputElement>(site).addEventListener("change", (event) => {
+    void send("set-site", { site, on: (event.target as HTMLInputElement).checked });
+  });
+}
 
 // Discarding needs a second press, since a popup cannot safely open a dialog.
 const discard = byId<HTMLButtonElement>("discard");

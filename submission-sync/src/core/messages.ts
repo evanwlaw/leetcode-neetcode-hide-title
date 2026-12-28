@@ -1,6 +1,7 @@
 // Everything that crosses from a web page into the extension is checked here.
 // The page is untrusted: any script on it could imitate these messages.
 import type { NeetCodeEvent, PastProblem } from "../adapters/neetcode.ts";
+import type { LeetCodeEvent } from "../adapters/leetcode.ts";
 import { PROBLEM_ID } from "./ids.ts";
 
 export const CHANNEL = "submission-sync/v1";
@@ -45,6 +46,13 @@ export function checkNeetCodeEvent(value: unknown): NeetCodeEvent | undefined {
     code: checked,
     ...(isDate(value.submittedAt) ? { submittedAt: value.submittedAt } : {}),
   };
+}
+
+export function checkLeetCodeEvent(value: unknown): LeetCodeEvent | undefined {
+  if (!isObject(value) || value.kind !== "accepted" || !isId(value.problemId) || !isLanguage(value.language)) return undefined;
+  const checked = code(value.code);
+  if (!checked) return undefined;
+  return { kind: "accepted", problemId: value.problemId, language: value.language.toLowerCase(), code: checked };
 }
 
 export type HistoryRequest = { op: "completed" } | { op: "problem"; problemId: string };

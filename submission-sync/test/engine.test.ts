@@ -209,6 +209,26 @@ test("a problem with an unknown topic is held until its page is opened", async (
   assert.deepEqual([...s.github.files.keys()].slice(1), ["Python For Beginners/python-hello-world/submission-0.py"]);
 });
 
+test("LeetCode code lands in NeetCode's folder with the next number", async () => {
+  const s = await new Setup().connect(false);
+  await s.event(accepted("from neetcode"));
+  const leetcode = (code: string, problemId = "two-sum", language = "python3") =>
+    s.engine.onLeetCodeEvent({ kind: "accepted", problemId, language, code });
+  await leetcode("from leetcode");
+  await leetcode("from neetcode");
+  await leetcode("SELECT 1", "made-up-database-problem", "mysql");
+  await s.engine.settled();
+  assert.deepEqual(s.github.log, [
+    "Add: two-integer-sum - submission-0",
+    "Add: two-integer-sum - submission-1",
+    "Add: made-up-database-problem - submission-0",
+  ]);
+  assert.equal(s.github.files.get(`${dir}/submission-1.py`), "from leetcode");
+  assert.ok(s.github.files.has("SQL/made-up-database-problem/submission-0.sql"));
+  await s.engine.setSite("leetcode", false);
+  assert.equal(await leetcode("off"), undefined);
+});
+
 test("a site that is switched off is ignored", async () => {
   const s = await new Setup().connect(false);
   await s.engine.setSite("neetcode", false);

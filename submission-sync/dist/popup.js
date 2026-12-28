@@ -35,6 +35,7 @@
 
   // src/ui/popup.ts
   var MAX_COMMITS = 50;
+  var SITES = ["neetcode", "leetcode"];
   async function draw() {
     const state = await send("state");
     const { settings, history, block } = state;
@@ -48,7 +49,7 @@
     byId("mode").className = settings.dryRun ? "mode" : "mode live";
     byId("last").textContent = state.lastSync ? `${when(state.lastSync.at)} · ${state.lastSync.message}` : "Nothing written yet";
     byId("pending").textContent = `${count(state.pending, "submission")} waiting · ${state.alreadySaved.toLocaleString()} already in the repo`;
-    byId("neetcode").checked = settings.sites.neetcode;
+    for (const site of SITES) byId(site).checked = settings.sites[site];
     const running = history.status === "running";
     const resumable = history.status === "cancelled" || history.status === "failed";
     const start = byId("history-start");
@@ -100,9 +101,11 @@
   on("retry", "retry");
   byId("options").addEventListener("click", () => void chrome.runtime.openOptionsPage());
   byId("setup-button").addEventListener("click", () => void chrome.runtime.openOptionsPage());
-  byId("neetcode").addEventListener("change", (event) => {
-    void send("set-site", { site: "neetcode", on: event.target.checked });
-  });
+  for (const site of SITES) {
+    byId(site).addEventListener("change", (event) => {
+      void send("set-site", { site, on: event.target.checked });
+    });
+  }
   var discard = byId("discard");
   discard.addEventListener("click", () => {
     if (discard.dataset.armed) {

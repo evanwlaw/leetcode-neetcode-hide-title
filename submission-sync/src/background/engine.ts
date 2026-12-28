@@ -1,5 +1,7 @@
+import type { LeetCodeEvent } from "../adapters/leetcode.ts";
 import type { NeetCodeEvent } from "../adapters/neetcode.ts";
 import { GitHubClient, GitHubError, type ConnectionReport, type RepoTarget } from "../core/github.ts";
+import { isDatabaseLanguage } from "../core/languages.ts";
 import { neetcodeIdForSlug } from "../core/mapping.ts";
 import type { HistoryFailure, HistoryReply, HistoryRequest } from "../core/messages.ts";
 import { BULK_COMMIT_SIZE, planCommits } from "../core/planner.ts";
@@ -11,6 +13,7 @@ import {
   type Notice,
   type QueueItem,
   type Settings,
+  type Site,
 } from "../core/types.ts";
 
 export interface Store {
@@ -196,7 +199,7 @@ export class Engine {
       const index = Object.hasOwn(state.counts, problemId) ? state.counts[problemId] : undefined;
       const counts = index === undefined ? state.counts : { ...state.counts, [problemId]: index + 1 };
       if (!event.accepted || !state.settings.sites.neetcode) return { counts };
-      const item = this.#item("live", {
+      const item = this.#item("neetcode", "live", {
         problemId,
         language: event.language,
         code: event.code,
@@ -209,6 +212,23 @@ export class Engine {
     if (id) this.#notices.set(id, undefined);
     void this.sync();
     return id;
+  }
+
+  async onLeetCodeEvent(event: LeetCodeEvent): Promise<string | undefined> {
+    const { problemId, language, code } = event;
+    const item = this.#item("leetcode", "live", {
+      problemId,
+      language,
+      code,
+      ...(isDatabaseLanguage(language) ? { database: true } : {}),
+    });
+    const state = await this.#update(({ settings, queue }) =>
+      settings.sites.leetcode ? { queue: enqueue(queue, [item]) } : undefined,
+    );
+    if (!state.settings.sites.leetcode) return undefined;
+    this.#notices.set(item.id, undefined);
+    void this.sync();
+    return item.id;
   }
 
   /**
@@ -230,8 +250,8 @@ export class Engine {
     if (this.#notices.has(id)) this.#notices.set(id, { text, problem });
   }
 
-  #item(origin: QueueItem["origin"], fields: Pick<QueueItem, "problemId" | "language" | "code" | "index" | "submittedAt" | "tag">): QueueItem {
-    return { id: crypto.randomUUID(), site: "neetcode", origin, queuedAt: this.#now(), ...fields };
+  #item(site: Site, origin: QueueItem["origin"], fields: Omit<QueueItem, "id" | "site" | "origin" | "queuedAt">): QueueItem {
+    return { id: crypto.randomUUID(), site, origin, queuedAt: this.#now(), ...fields };
   }
 
   async saveSettings(value: unknown, token: unknown): Promise<string | undefined> {
@@ -502,7 +522,7 @@ export class Engine {
       }
       if (reply?.ok) {
         const { problemId, tag, submissions } = reply.problem;
-        const items = submissions.map((s) => this.#item("bulk", { problemId, ...(tag ? { tag } : {}), ...s }));
+        const items = submissions.map((s) => this.#item("neetcode", "bulk", { problemId, ...(tag ? { tag } : {}), ...s }));
         return {
           queue: enqueue(state.queue, items),
           ...(tag ? { tags: { ...state.tags, [problemId]: tag } } : {}),
@@ -549,7 +569,7 @@ function readyItems(state: State): QueueItem[] {
   const wait = state.history.status === "running" && bulk.length < BULK_COMMIT_SIZE;
   return state.queue
     .filter((i) => i.origin === "live" || !wait)
-    .map((i) => (i.tag === undefined && Object.hasOwn(state.tags, i.problemId) ? { ...i, tag: state.tags[i.problemId]! } : i));
+    .map((i) => (i.site === "neetcode" && i.tag === undefined && Object.hasOwn(state.tags, i.problemId) ? { ...i, tag: state.tags[i.problemId]! } : i));
 }
 
 function enqueue(queue: QueueItem[], items: QueueItem[]): QueueItem[] {

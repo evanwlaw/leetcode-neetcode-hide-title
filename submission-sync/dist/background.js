@@ -39,6 +39,12 @@
       ...isDate(value.submittedAt) ? { submittedAt: value.submittedAt } : {}
     };
   }
+  function checkLeetCodeEvent(value) {
+    if (!isObject(value) || value.kind !== "accepted" || !isId(value.problemId) || !isLanguage(value.language)) return void 0;
+    const checked = code(value.code);
+    if (!checked) return void 0;
+    return { kind: "accepted", problemId: value.problemId, language: value.language.toLowerCase(), code: checked };
+  }
 
   // src/core/github.ts
   var GitHubError = class extends Error {
@@ -189,6 +195,43 @@
     const iso = value.trim().replace(/^(\S+) (\S+)/, "$1T$2").replace(/ UTC$/, "Z").replace(/ ([+-]\d\d):?(\d\d)$/, "$1:$2");
     const time = Date.parse(iso);
     return Number.isNaN(time) ? void 0 : time;
+  }
+
+  // src/core/languages.ts
+  var EXTENSIONS = {
+    javascript: "js",
+    typescript: "ts",
+    python: "py",
+    java: "java",
+    cpp: "cpp",
+    c: "c",
+    csharp: "cs",
+    go: "go",
+    rust: "rs",
+    kotlin: "kt",
+    swift: "swift",
+    ruby: "rb",
+    php: "php",
+    scala: "scala",
+    dart: "dart",
+    r: "r",
+    sql: "sql",
+    mysql: "sql",
+    postgresql: "sql",
+    // LeetCode spellings.
+    python3: "py",
+    pythondata: "py",
+    golang: "go",
+    mssql: "sql",
+    oraclesql: "sql"
+  };
+  function extensionFor(language) {
+    const key = language.toLowerCase();
+    return Object.hasOwn(EXTENSIONS, key) ? EXTENSIONS[key] : "txt";
+  }
+  var DATABASE = /* @__PURE__ */ new Set(["mysql", "mssql", "oraclesql", "postgresql", "pythondata"]);
+  function isDatabaseLanguage(language) {
+    return DATABASE.has(language.toLowerCase());
   }
 
   // src/core/problem-table.json
@@ -1541,39 +1584,6 @@
     return { ok: true, topic: database ? "SQL" : ALGORITHMS, problemId };
   }
 
-  // src/core/languages.ts
-  var EXTENSIONS = {
-    javascript: "js",
-    typescript: "ts",
-    python: "py",
-    java: "java",
-    cpp: "cpp",
-    c: "c",
-    csharp: "cs",
-    go: "go",
-    rust: "rs",
-    kotlin: "kt",
-    swift: "swift",
-    ruby: "rb",
-    php: "php",
-    scala: "scala",
-    dart: "dart",
-    r: "r",
-    sql: "sql",
-    mysql: "sql",
-    postgresql: "sql",
-    // LeetCode spellings.
-    python3: "py",
-    pythondata: "py",
-    golang: "go",
-    mssql: "sql",
-    oraclesql: "sql"
-  };
-  function extensionFor(language) {
-    const key = language.toLowerCase();
-    return Object.hasOwn(EXTENSIONS, key) ? EXTENSIONS[key] : "txt";
-  }
-
   // src/core/planner.ts
   var BULK_COMMIT_SIZE = 25;
   async function gitBlobSha(content) {
@@ -1788,7 +1798,7 @@ ${batch.map(addLine).join("\n")}`;
         const index = Object.hasOwn(state.counts, problemId) ? state.counts[problemId] : void 0;
         const counts = index === void 0 ? state.counts : { ...state.counts, [problemId]: index + 1 };
         if (!event.accepted || !state.settings.sites.neetcode) return { counts };
-        const item = this.#item("live", {
+        const item = this.#item("neetcode", "live", {
           problemId,
           language: event.language,
           code: event.code,
@@ -1801,6 +1811,22 @@ ${batch.map(addLine).join("\n")}`;
       if (id) this.#notices.set(id, void 0);
       void this.sync();
       return id;
+    }
+    async onLeetCodeEvent(event) {
+      const { problemId, language, code: code2 } = event;
+      const item = this.#item("leetcode", "live", {
+        problemId,
+        language,
+        code: code2,
+        ...isDatabaseLanguage(language) ? { database: true } : {}
+      });
+      const state = await this.#update(
+        ({ settings, queue }) => settings.sites.leetcode ? { queue: enqueue(queue, [item]) } : void 0
+      );
+      if (!state.settings.sites.leetcode) return void 0;
+      this.#notices.set(item.id, void 0);
+      void this.sync();
+      return item.id;
     }
     /**
      * Waits for the submission's sync to finish and says what happened. Names the
@@ -1819,8 +1845,8 @@ ${batch.map(addLine).join("\n")}`;
     #tell(id, text, problem = false) {
       if (this.#notices.has(id)) this.#notices.set(id, { text, problem });
     }
-    #item(origin, fields) {
-      return { id: crypto.randomUUID(), site: "neetcode", origin, queuedAt: this.#now(), ...fields };
+    #item(site, origin, fields) {
+      return { id: crypto.randomUUID(), site, origin, queuedAt: this.#now(), ...fields };
     }
     async saveSettings(value, token) {
       const settings = checkSettings(value);
@@ -2050,7 +2076,7 @@ ${batch.map(addLine).join("\n")}`;
         }
         if (reply?.ok) {
           const { problemId, tag, submissions } = reply.problem;
-          const items = submissions.map((s) => this.#item("bulk", { problemId, ...tag ? { tag } : {}, ...s }));
+          const items = submissions.map((s) => this.#item("neetcode", "bulk", { problemId, ...tag ? { tag } : {}, ...s }));
           return {
             queue: enqueue(state.queue, items),
             ...tag ? { tags: { ...state.tags, [problemId]: tag } } : {},
@@ -2091,7 +2117,7 @@ ${batch.map(addLine).join("\n")}`;
   function readyItems(state) {
     const bulk = state.queue.filter((i) => i.origin === "bulk");
     const wait = state.history.status === "running" && bulk.length < BULK_COMMIT_SIZE;
-    return state.queue.filter((i) => i.origin === "live" || !wait).map((i) => i.tag === void 0 && Object.hasOwn(state.tags, i.problemId) ? { ...i, tag: state.tags[i.problemId] } : i);
+    return state.queue.filter((i) => i.origin === "live" || !wait).map((i) => i.site === "neetcode" && i.tag === void 0 && Object.hasOwn(state.tags, i.problemId) ? { ...i, tag: state.tags[i.problemId] } : i);
   }
   function enqueue(queue, items) {
     const key = (i) => `${i.site}
@@ -2114,6 +2140,7 @@ ${i.code}`;
   // src/background/index.ts
   var ALARM = "continue";
   var NEETCODE = "https://neetcode.io";
+  var LEETCODE = "https://leetcode.com";
   var locked = chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
   var engine = new Engine({
     store: {
@@ -2160,8 +2187,17 @@ ${i.code}`;
   function fromExtensionPage(sender) {
     return sender.id === chrome.runtime.id && (sender.url ?? "").startsWith(chrome.runtime.getURL(""));
   }
-  function fromNeetCode(sender) {
-    return sender.id === chrome.runtime.id && sender.frameId === 0 && sender.origin === NEETCODE && sender.tab !== void 0;
+  function siteEvent(sender, event) {
+    if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || sender.tab === void 0) return void 0;
+    if (sender.origin === NEETCODE) {
+      const checked = checkNeetCodeEvent(event);
+      return checked && engine.onNeetCodeEvent(checked);
+    }
+    if (sender.origin === LEETCODE) {
+      const checked = checkLeetCodeEvent(event);
+      return checked && engine.onLeetCodeEvent(checked);
+    }
+    return void 0;
   }
   async function command(message) {
     switch (message.type) {
@@ -2196,11 +2232,11 @@ ${i.code}`;
     if (typeof message !== "object" || message === null) return;
     const data = message;
     let work;
-    if (data.type === "neetcode-event") {
-      const event = fromNeetCode(sender) ? checkNeetCodeEvent(data.event) : void 0;
-      if (!event) return;
+    if (data.type === "site-event") {
+      const saved = siteEvent(sender, data.event);
+      if (!saved) return;
       const tab = sender.tab.id;
-      work = engine.onNeetCodeEvent(event).then((id) => {
+      work = saved.then((id) => {
         if (id && tab !== void 0) void notify(tab, id);
       });
     } else {

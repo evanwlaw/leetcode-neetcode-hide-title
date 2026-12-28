@@ -10,8 +10,9 @@ await build({
   absWorkingDir: root,
   entryPoints: {
     background: "src/background/index.ts",
-    "neetcode-page": "src/page/hook.ts",
-    "neetcode-bridge": "src/content/bridge.ts",
+    "neetcode-page": "src/page/neetcode.ts",
+    "leetcode-page": "src/page/leetcode.ts",
+    "site-bridge": "src/content/bridge.ts",
     popup: "src/ui/popup.ts",
     options: "src/ui/options.ts",
   },

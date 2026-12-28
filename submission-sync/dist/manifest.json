@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Submission Sync",
-  "version": "0.1.1",
-  "description": "Saves your accepted NeetCode submissions to your own GitHub repo.",
+  "version": "0.2.0",
+  "description": "Saves your accepted NeetCode and LeetCode submissions to your own GitHub repo.",
   "minimum_chrome_version": "123",
   "permissions": ["storage", "alarms"],
-  "host_permissions": ["https://neetcode.io/*", "https://api.github.com/*"],
+  "host_permissions": ["https://neetcode.io/*", "https://leetcode.com/*", "https://api.github.com/*"],
   "background": { "service_worker": "background.js" },
   "action": { "default_popup": "popup.html", "default_title": "Submission Sync" },
   "options_ui": { "page": "options.html", "open_in_tab": true },
@@ -17,8 +17,14 @@
       "world": "MAIN"
     },
     {
-      "matches": ["https://neetcode.io/*"],
-      "js": ["neetcode-bridge.js"],
+      "matches": ["https://leetcode.com/*"],
+      "js": ["leetcode-page.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://neetcode.io/*", "https://leetcode.com/*"],
+      "js": ["site-bridge.js"],
       "run_at": "document_start"
     }
   ],

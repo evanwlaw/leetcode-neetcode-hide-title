@@ -33,6 +33,24 @@ const PAGE = `<!doctype html><title>Problem</title><script>
   viaXhr("getProblemMetadataFunctionHttp", { problemId: location.pathname.split("/")[2] });
 </script>`;
 
+// The shapes LeetCode sent in a real session, with its polling.
+const LEETCODE = `<!doctype html><title>LeetCode</title><script>
+  window.submit = async (slug, question_id, typed_code) => {
+    await fetch("/problems/" + slug + "/submit/", { method: "POST", body: JSON.stringify({ lang: "python3", question_id, typed_code }) });
+    for (let state = ""; state !== "SUCCESS"; ) {
+      ({ state } = await (await fetch("/submissions/detail/2226972109/v2/check/")).json());
+    }
+  };
+</script>`;
+let polls = 0;
+
+function leetcode(path) {
+  if (path.endsWith("/submit/")) return {};
+  if (!path.endsWith("/check/")) return { type: "text/html", body: LEETCODE };
+  if (polls++ < 2) return { state: "RUNNING_TESTS" };
+  return { state: "SUCCESS", status_code: 10, status_msg: "Accepted", lang: "python3", question_id: "1", submission_id: "2226972109" };
+}
+
 function neetcode(path, body, authorization) {
   if (!path.startsWith("/api/")) return { type: "text/html", body: PAGE };
   const { data } = JSON.parse(body);
@@ -57,7 +75,7 @@ const server = createServer({ key: await readFile(join(work, "key")), cert: awai
     res.writeHead(reply.status, { "Content-Type": "application/json" }).end(await reply.text());
     return;
   }
-  const reply = neetcode(req.url, body, req.headers.authorization);
+  const reply = req.headers.host === "leetcode.com" ? leetcode(req.url) : neetcode(req.url, body, req.headers.authorization);
   res.writeHead(200, { "Content-Type": reply.type ?? "application/json" }).end(reply.type ? reply.body : JSON.stringify(reply));
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -155,6 +173,14 @@ try {
   const asked = site.calls.filter((c) => c.data.functionId === "getCompletedProblems");
   assert.equal(asked.length, 1);
   assert.equal(asked[0].authorization, BEARER);
+
+  const lc = await context.newPage();
+  await lc.goto("https://leetcode.com/problems/two-sum/");
+  await lc.evaluate(() => submit("two-sum", "1", "from leetcode"));
+  await until(() => github.log.length === 5, "LeetCode commit");
+  assert.equal(github.files.get(`${algorithms}/two-integer-sum/submission-4.py`), "from leetcode");
+  await lc.waitForSelector("submission-sync-notice", { state: "attached" });
+  if (process.env.SHOTS) await popup.screenshot({ path: `${process.env.SHOTS}/popup.png`, fullPage: true });
 
   // Secrets stay where they belong.
   assert.ok(github.requests.every((r) => r.authorization === `Bearer ${TOKEN}`));

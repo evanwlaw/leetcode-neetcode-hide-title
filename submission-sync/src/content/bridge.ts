@@ -1,9 +1,10 @@
-// Passes checked messages between NeetCode's page and the extension. It holds
+// Passes checked messages between a site's page and the extension. It holds
 // no settings and has no access to the GitHub token.
 import {
   CHANNEL,
   checkHistoryReply,
   checkHistoryRequest,
+  checkLeetCodeEvent,
   checkNeetCodeEvent,
   type HistoryReply,
 } from "../core/messages.ts";
@@ -11,13 +12,14 @@ import type { Notice } from "../core/types.ts";
 import { showNotice } from "./notice.ts";
 
 const RETRY_DELAYS = [0, 500, 2_000, 5_000];
+const checkEvent = location.origin === "https://leetcode.com" ? checkLeetCodeEvent : checkNeetCodeEvent;
 const waiting = new Map<string, (reply: unknown) => void>();
 
 async function deliver(event: unknown): Promise<void> {
   for (const delay of RETRY_DELAYS) {
     await new Promise((resolve) => setTimeout(resolve, delay));
     try {
-      const reply: unknown = await chrome.runtime.sendMessage({ type: "neetcode-event", event });
+      const reply: unknown = await chrome.runtime.sendMessage({ type: "site-event", event });
       if ((reply as { ok?: unknown } | undefined)?.ok) return;
     } catch {
       // The service worker was restarting, or the extension was reloaded.
@@ -34,7 +36,7 @@ window.addEventListener("message", (message) => {
   const data = message.data as Record<string, unknown> | null;
   if (typeof data !== "object" || data === null || data.channel !== CHANNEL) return;
   if (data.type === "event") {
-    const event = checkNeetCodeEvent(data.event);
+    const event = checkEvent(data.event);
     if (event) deliveries = deliveries.then(() => deliver(event));
   } else if (data.type === "history-reply" && typeof data.id === "string") {
     waiting.get(data.id)?.(data.reply);

@@ -41,6 +41,12 @@
       ...isDate(value.submittedAt) ? { submittedAt: value.submittedAt } : {}
     };
   }
+  function checkLeetCodeEvent(value) {
+    if (!isObject(value) || value.kind !== "accepted" || !isId(value.problemId) || !isLanguage(value.language)) return void 0;
+    const checked = code(value.code);
+    if (!checked) return void 0;
+    return { kind: "accepted", problemId: value.problemId, language: value.language.toLowerCase(), code: checked };
+  }
   function checkHistoryRequest(value) {
     if (!isObject(value)) return void 0;
     if (value.op === "completed") return { op: "completed" };
@@ -115,12 +121,13 @@
 
   // src/content/bridge.ts
   var RETRY_DELAYS = [0, 500, 2e3, 5e3];
+  var checkEvent = location.origin === "https://leetcode.com" ? checkLeetCodeEvent : checkNeetCodeEvent;
   var waiting = /* @__PURE__ */ new Map();
   async function deliver(event) {
     for (const delay of RETRY_DELAYS) {
       await new Promise((resolve) => setTimeout(resolve, delay));
       try {
-        const reply = await chrome.runtime.sendMessage({ type: "neetcode-event", event });
+        const reply = await chrome.runtime.sendMessage({ type: "site-event", event });
         if (reply?.ok) return;
       } catch {
       }
@@ -133,7 +140,7 @@
     const data = message.data;
     if (typeof data !== "object" || data === null || data.channel !== CHANNEL) return;
     if (data.type === "event") {
-      const event = checkNeetCodeEvent(data.event);
+      const event = checkEvent(data.event);
       if (event) deliveries = deliveries.then(() => deliver(event));
     } else if (data.type === "history-reply" && typeof data.id === "string") {
       waiting.get(data.id)?.(data.reply);
