@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Submission Sync</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body class="popup">
+    <header>
+      <h1>Submission Sync</h1>
+      <span id="status" class="tag"></span>
+    </header>
+
+    <section id="setup" hidden>
+      <p>Add a GitHub token and repo to start.</p>
+      <button id="setup-button" class="primary">Set up</button>
+    </section>
+
+    <section>
+      <p id="mode" class="mode"></p>
+      <dl>
+        <dt>Last write</dt>
+        <dd id="last"></dd>
+        <dt>Queue</dt>
+        <dd id="pending"></dd>
+      </dl>
+      <p id="branch" class="quiet"></p>
+    </section>
+
+    <section>
+      <label class="row"><span>NeetCode</span><input id="neetcode" type="checkbox" role="switch" /></label>
+      <div class="buttons">
+        <button id="neetcode-start"></button>
+        <button id="neetcode-cancel" hidden>Cancel</button>
+        <button id="neetcode-reset" class="plain" hidden>Start over</button>
+      </div>
+      <progress id="neetcode-progress" aria-label="Past NeetCode submissions" hidden></progress>
+      <p id="neetcode-text" class="quiet" aria-live="polite"></p>
+    </section>
+
+    <section>
+      <label class="row"><span>LeetCode</span><input id="leetcode" type="checkbox" role="switch" /></label>
+      <div class="buttons">
+        <button id="leetcode-start"></button>
+        <button id="leetcode-cancel" hidden>Cancel</button>
+        <button id="leetcode-reset" class="plain" hidden>Start over</button>
+      </div>
+      <progress id="leetcode-progress" aria-label="Past LeetCode submissions" hidden></progress>
+      <p id="leetcode-text" class="quiet" aria-live="polite"></p>
+    </section>
+
+    <section id="preview-section" hidden>
+      <h2 id="preview-title"></h2>
+      <ul id="preview" class="scroll"></ul>
+    </section>
+
+    <section id="errors-section" hidden>
+      <h2>Recent problems</h2>
+      <ul id="errors" class="scroll"></ul>
+    </section>
+
+    <p id="message" class="bad" role="alert"></p>
+    <footer>
+      <button id="retry">Retry</button>
+      <button id="discard" class="plain" hidden>Clear waiting</button>
+      <button id="options" class="plain">Options</button>
+    </footer>
+    <script src="popup.js"></script>
+  </body>
+</html>

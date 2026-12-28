@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Submission Sync options</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body class="options">
+    <h1>Submission Sync options</h1>
+    <form id="form" autocomplete="off">
+      <label for="token">GitHub token</label>
+      <input id="token" type="password" spellcheck="false" autocomplete="off" />
+      <p class="quiet">
+        Use a fine-grained token for this one repo, with Contents: Read and write. <span id="expiry"></span>
+      </p>
+      <p class="warning">
+        This browser stores the token without encryption. Anyone who can open your browser profile can read it, so give
+        the token an expiry date.
+      </p>
+
+      <label for="owner">Owner</label>
+      <input id="owner" required spellcheck="false" placeholder="your GitHub username" />
+      <label for="repo">Repo</label>
+      <input id="repo" required spellcheck="false" placeholder="repo name" />
+      <label for="branch">Branch</label>
+      <input id="branch" required spellcheck="false" />
+
+      <label class="row"><span>Dry run</span><input id="dry-run" type="checkbox" role="switch" /></label>
+      <p id="dry-run-note" class="quiet"></p>
+
+      <div class="buttons">
+        <button type="submit" class="primary">Save</button>
+        <button type="button" id="test">Test connection</button>
+        <button type="button" id="remove-token" class="plain" hidden>Remove token</button>
+      </div>
+      <p class="quiet">
+        Test connection uses the saved settings. To check write access it sends GitHub one empty, unattached file. It
+        makes no commit and changes no branch.
+      </p>
+      <p id="result" role="status"></p>
+    </form>
+    <script src="options.js"></script>
+  </body>
+</html>
