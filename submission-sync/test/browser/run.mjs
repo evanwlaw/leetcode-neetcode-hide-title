@@ -36,16 +36,17 @@ const PAGE = `<!doctype html><title>Problem</title><script>
 // The shapes LeetCode sent in a real session, with its polling.
 const LEETCODE = `<!doctype html><title>LeetCode</title><script>
   window.submit = async (slug, question_id, typed_code) => {
-    await fetch("/problems/" + slug + "/submit/", { method: "POST", body: JSON.stringify({ lang: "python3", question_id, typed_code }) });
+    const sent = await fetch("/problems/" + slug + "/submit/", { method: "POST", body: JSON.stringify({ lang: "python3", question_id, typed_code }) });
+    const { submission_id } = await sent.json();
     for (let state = ""; state !== "SUCCESS"; ) {
-      ({ state } = await (await fetch("/submissions/detail/2226972109/v2/check/")).json());
+      ({ state } = await (await fetch("/submissions/detail/" + submission_id + "/v2/check/")).json());
     }
   };
 </script>`;
 let polls = 0;
 
 function leetcode(path) {
-  if (path.endsWith("/submit/")) return {};
+  if (path.endsWith("/submit/")) return { submission_id: 2226972109 };
   if (!path.endsWith("/check/")) return { type: "text/html", body: LEETCODE };
   if (polls++ < 2) return { state: "RUNNING_TESTS" };
   return { state: "SUCCESS", status_code: 10, status_msg: "Accepted", lang: "python3", question_id: "1", submission_id: "2226972109" };

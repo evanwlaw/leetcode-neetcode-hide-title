@@ -5,7 +5,6 @@
 
   // src/adapters/leetcode.ts
   var MAX_CODE = 2e5;
-  var ABANDONED_AFTER = 12e4;
   function parse(body) {
     if (typeof body !== "string") return void 0;
     try {
@@ -26,41 +25,28 @@
     }
   }
   var LeetCodeWatcher = class {
-    #pending = /* @__PURE__ */ new Map();
-    #judged = /* @__PURE__ */ new Set();
-    #now;
-    constructor(now = Date.now) {
-      this.#now = now;
-    }
+    #waiting = /* @__PURE__ */ new Map();
     read(path, requestBody, responseBody) {
       const slug = SUBMIT.exec(path)?.[1];
       if (slug !== void 0) {
-        this.#submitted(slug, parse(requestBody));
+        this.#submitted(slug, parse(requestBody), parse(responseBody));
         return void 0;
       }
       const id = CHECK.exec(path)?.[1];
       return id === void 0 ? void 0 : this.#checked(id, parse(responseBody));
     }
-    #submitted(slug, request) {
-      if (!request || !PROBLEM_ID.test(slug)) return;
-      const { question_id: question, lang, typed_code: code } = request;
-      if (typeof question !== "string" || typeof lang !== "string" || typeof code !== "string") return;
-      if (!code || code.length > MAX_CODE) return;
-      const earlier = this.#pending.get(question);
-      const sentAt = this.#now();
-      const waiting = earlier !== void 0 && sentAt - earlier.sentAt < ABANDONED_AFTER;
-      const unclear = waiting && (earlier.unclear || earlier.code !== code || earlier.language !== lang);
-      this.#pending.set(question, { problemId: slug, language: lang, code, sentAt, unclear });
+    #submitted(slug, request, response) {
+      const id = response?.submission_id;
+      if (!request || !Number.isSafeInteger(id) || !PROBLEM_ID.test(slug)) return;
+      const { lang, typed_code: code } = request;
+      if (typeof lang !== "string" || typeof code !== "string" || !code || code.length > MAX_CODE) return;
+      this.#waiting.set(String(id), { kind: "accepted", problemId: slug, language: lang, code });
     }
     #checked(id, result) {
-      if (result?.state !== "SUCCESS" || String(result.submission_id) !== id || this.#judged.has(id)) return void 0;
-      this.#judged.add(id);
-      const question = String(result.question_id);
-      const pending = this.#pending.get(question);
-      if (!pending) return void 0;
-      this.#pending.delete(question);
-      if (result.status_msg !== "Accepted" || result.lang !== pending.language || pending.unclear) return void 0;
-      return { kind: "accepted", problemId: pending.problemId, language: pending.language, code: pending.code };
+      if (result?.state !== "SUCCESS") return void 0;
+      const submission = this.#waiting.get(id);
+      this.#waiting.delete(id);
+      return result.status_msg === "Accepted" && String(result.submission_id) === id ? submission : void 0;
     }
   };
 
